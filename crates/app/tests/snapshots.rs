@@ -951,3 +951,59 @@ fn the_chat_sends_attaches_and_fetches() {
         );
     }
 }
+
+/// Writing and sending, as it is done: the field grows with the lines
+/// written in it and gives the height back when they are sent, and what
+/// was sent is in the chat above it, drawn as it was meant.
+#[test]
+fn room_wide_while_writing_and_after_sending() {
+    use egui::accesskit::Role;
+    use std::cell::RefCell;
+    use views::Action;
+
+    let before = room().timeline.len();
+    let room = RefCell::new(room());
+    let state = RefCell::new(form());
+    let devices = devices();
+    let _turn = turn();
+    let mut harness = Harness::builder()
+        .with_size(WIDE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let mut state = state.borrow_mut();
+            let asked = views::draw(ui, Screen::Room(&room.borrow()), &env(&devices), &mut state);
+            for action in asked {
+                if let Action::SendChat(text) = action {
+                    room.borrow_mut().say("21:05", "robin".into(), text);
+                }
+            }
+        });
+    harness.run();
+    let field = || Role::MultilineTextInput;
+    harness.get_by_role(field()).focus();
+    harness.run();
+    let write = |harness: &mut Harness<'_>, text: &str| {
+        for (place, line) in text.split('\n').enumerate() {
+            if place > 0 {
+                harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+                harness.run();
+            }
+            harness.get_by_role(field()).type_text(line);
+            harness.run();
+        }
+    };
+    write(&mut harness, "**bold** and *italic*");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    write(&mut harness, "```python\nprint('Hello, World!')\n```");
+    harness.snapshot_options("room_wide_writing_several_lines", &options());
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    write(&mut harness, "and a third");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(state.borrow().chat_draft, "");
+    assert_eq!(room.borrow().timeline.len(), before + 3);
+    harness.snapshot_options("room_wide_after_sending", &options());
+}

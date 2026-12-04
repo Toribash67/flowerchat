@@ -2453,39 +2453,63 @@ fn chat(
     titled: bool,
 ) {
     state.messages_seen = message_count(room);
-    Panel::bottom("chat-input")
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(Frame::new().inner_margin(Margin {
-            top: 8,
-            ..Margin::ZERO
-        }))
-        .show(ui, |ui| composer(ui, room, state, actions));
-
+    // The field takes the height its text needs, at the bottom, and the
+    // messages get what is left above it. Each is given its place outright.
     CentralPanel::no_frame().show(ui, |ui| {
-        if titled {
-            ui.label(strong("Chat"));
-            ui.add_space(4.0);
-        }
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for (place, entry) in room.timeline.iter().enumerate() {
-                    ui.push_id(place, |ui| {
-                        timeline_entry(ui, entry, env, actions);
-                    });
-                }
-            });
+        let whole = ui.available_rect_before_wrap();
+        let height = draft_height(ui);
+        let (above, below) = whole.split_top_bottom_at_y(whole.bottom() - height);
+        let above = above.with_max_y(above.max.y - 8.0);
+        let field = egui::UiBuilder::new()
+            .max_rect(below)
+            .layout(Layout::right_to_left(Align::Max));
+        ui.scope_builder(field, |ui| composer(ui, room, state, actions, height));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+            if titled {
+                ui.label(strong("Chat"));
+                ui.add_space(4.0);
+            }
+            ScrollArea::vertical()
+                .id_salt("timeline")
+                .auto_shrink(false)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for (place, entry) in room.timeline.iter().enumerate() {
+                        ui.push_id(place, |ui| {
+                            timeline_entry(ui, entry, env, actions);
+                        });
+                    }
+                });
+        });
     });
+}
+
+/// What the field for writing a message is known by.
+fn draft_id() -> egui::Id {
+    egui::Id::new("chat-draft")
+}
+
+/// How tall the field for writing a message is: as tall as its text was
+/// the last time it was drawn, from one line up to a few. The field has to
+/// be given its place before its text is laid out.
+fn draft_height(ui: &Ui) -> f32 {
+    ui.data(|data| data.get_temp::<f32>(draft_id().with("height")))
+        .unwrap_or(theme::CONTROL_HEIGHT)
+        .clamp(theme::CONTROL_HEIGHT, DRAFT_HEIGHT)
 }
 
 /// Where a message is written: the button that attaches files, the field,
 /// which grows with what is typed into it, and the button that sends.
 /// Enter sends too, and Shift with Enter starts a new line.
-fn composer(ui: &mut Ui, room: &RoomModel, state: &mut UiState, actions: &mut Vec<Action>) {
-    let id = egui::Id::new("chat-draft");
+fn composer(
+    ui: &mut Ui,
+    room: &RoomModel,
+    state: &mut UiState,
+    actions: &mut Vec<Action>,
+    height: f32,
+) {
+    let id = draft_id();
     let typing = ui.memory(|memory| memory.has_focus(id));
     let shift = ui.input(|input| input.modifiers.shift);
     // Taken before the field sees it, which would make a new line of it.
@@ -2493,17 +2517,18 @@ fn composer(ui: &mut Ui, room: &RoomModel, state: &mut UiState, actions: &mut Ve
         && !shift
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let button = Vec2::splat(theme::CONTROL_HEIGHT);
-    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+    {
         let send = ui
             .add(Button::new("Send").min_size(Vec2::new(0.0, button.y)))
             .clicked();
         let width = ui.available_width() - button.x - ui.spacing().item_spacing.x;
         ui.allocate_ui_with_layout(
-            Vec2::new(width, button.y),
+            Vec2::new(width, height),
             Layout::top_down(Align::Min),
             |ui| {
-                ScrollArea::vertical()
-                    .max_height(DRAFT_HEIGHT)
+                let field = ScrollArea::vertical()
+                    .id_salt("draft")
+                    .max_height(height)
                     .show(ui, |ui| {
                         ui.add(
                             TextEdit::multiline(&mut state.chat_draft)
@@ -2514,6 +2539,11 @@ fn composer(ui: &mut Ui, room: &RoomModel, state: &mut UiState, actions: &mut Ve
                                 .margin(Margin::symmetric(8, 5)),
                         );
                     });
+                let wanted = field.content_size.y.clamp(button.y, DRAFT_HEIGHT);
+                if (wanted - height).abs() > 0.5 {
+                    ui.data_mut(|data| data.insert_temp(id.with("height"), wanted));
+                    ui.ctx().request_repaint();
+                }
             },
         );
         let glyph = RichText::new(icon::PAPERCLIP).size(ICON_SIZE);
@@ -2530,7 +2560,7 @@ fn composer(ui: &mut Ui, room: &RoomModel, state: &mut UiState, actions: &mut Ve
             state.chat_draft.clear();
             ui.memory_mut(|memory| memory.request_focus(id));
         }
-    });
+    }
 }
 
 /// Says, over the whole window, what dropping the files held over it does.
