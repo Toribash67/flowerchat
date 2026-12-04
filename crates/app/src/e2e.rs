@@ -254,7 +254,7 @@ fn audio_settings_work_through_the_interface() {
     assert!(hear_after_change(&mut harness, &us) < SILENT_DB);
 
     // The key does not count while it is being typed into the chat.
-    harness.get_by_role(Role::TextInput).focus();
+    harness.get_by_role(Role::MultilineTextInput).focus();
     harness.step();
     harness.key_down(egui::Key::F8);
     harness.step();

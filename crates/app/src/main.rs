@@ -5,13 +5,17 @@
 // is where the log goes.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use eframe::egui;
-use flowerchat_app::model::{Directory, OwnShare, RoomModel, meter_level};
+use flowerchat_app::files;
+use flowerchat_app::model::{Directory, OwnShare, RoomModel, is_picture, meter_level};
+use flowerchat_app::pictures::Thumbs;
 use flowerchat_app::screen::{self, Cast, Pick, Picked};
 use flowerchat_app::settings::{DeviceChoice, SendMode, Settings};
 use flowerchat_app::talk::Talk;
@@ -168,6 +172,11 @@ struct App {
     codecs: Vec<ShareCodec>,
     /// When the list of what could be shared was last made.
     choices_listed: Instant,
+    /// The pictures of the chat, as far as they have been read.
+    thumbs: Thumbs,
+    /// The files picked in the dialog that the attach button opens, from
+    /// the task that shows it.
+    picked: (Sender<Vec<PathBuf>>, Receiver<Vec<PathBuf>>),
 }
 
 /// How long a list of what could be shared is shown before it is made anew.
@@ -244,6 +253,8 @@ impl App {
             view_height: None,
             share_settings: None,
             choices_listed: Instant::now(),
+            thumbs: Thumbs::default(),
+            picked: channel(),
             codecs: Codec::for_sharing(args.software_video),
             args,
         };
@@ -300,6 +311,44 @@ impl App {
         self.room_watch = Some((server.to_owned(), invite.to_owned(), task));
     }
 
+    /// Asks which files to share with the room. The answer comes to
+    /// `picked`, and the window goes on being drawn meanwhile.
+    fn attach_files(&self) {
+        let (picked, ctx) = (self.picked.0.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            let dialog = rfd::AsyncFileDialog::new().set_title("Share with the room");
+            if let Some(files) = dialog.pick_files().await {
+                let paths = files.iter().map(|file| file.path().to_owned()).collect();
+                let _ = picked.send(paths);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Shares the files that were picked in the dialog since the last
+    /// time, if we are still in a room.
+    fn share_picked_files(&mut self) {
+        let picked: Vec<PathBuf> = self.picked.1.try_iter().flatten().collect();
+        if !picked.is_empty() {
+            self.perform(Action::ShareFiles(picked));
+        }
+    }
+
+    /// Reads the pictures of the chat that are on this machine and have
+    /// not been read yet.
+    fn sync_pictures(&mut self, ctx: &egui::Context) {
+        self.thumbs.collect(ctx);
+        let Some(active) = &self.active else {
+            return;
+        };
+        let shared = active.shared.lock().unwrap();
+        for file in shared.room.files().filter(|file| file.is_picture()) {
+            if let Some(path) = file.path() {
+                self.thumbs.want(path, ctx);
+            }
+        }
+    }
+
     fn perform(&mut self, action: Action) {
         match action {
             Action::Join => return self.join(),
@@ -307,6 +356,9 @@ impl App {
             Action::ShareScreen => return self.share_screen(),
             Action::Share(picked) => return self.share_picked(Some(picked)),
             Action::ShareNothing => return self.share_picked(None),
+            Action::AttachFiles => return self.attach_files(),
+            Action::RevealFile(path) => return files::reveal(&path),
+            Action::OpenFile(path) => return files::open(&path),
             _ => {}
         }
         let Some(active) = &self.active else {
@@ -320,7 +372,42 @@ impl App {
             | Action::TestSpeakers
             | Action::ShareScreen
             | Action::Share(_)
-            | Action::ShareNothing => return,
+            | Action::ShareNothing
+            | Action::AttachFiles
+            | Action::RevealFile(_)
+            | Action::OpenFile(_) => return,
+            Action::ShareFiles(paths) => {
+                for path in paths {
+                    let _ = active.commands.send(Command::OfferFile(path));
+                }
+                return;
+            }
+            Action::FetchFile { from, id } => {
+                let Some(name) = room.file(Some(from), id).map(|file| file.name.clone()) else {
+                    return;
+                };
+                let to = files::free_path(&files::downloads(), &name);
+                room.fetching(from, id, true);
+                Command::FetchFile { from, id, to }
+            }
+            Action::KeepFile { from, id } => {
+                // It is here already, where pictures are put to be shown.
+                let Some(file) = room.file(Some(from), id) else {
+                    return;
+                };
+                let Some(shown) = file.path().map(ToOwned::to_owned) else {
+                    return;
+                };
+                let to = files::free_path(&files::downloads(), &file.name);
+                match std::fs::copy(&shown, &to) {
+                    Ok(_) => room.keep(Some(from), id, to),
+                    Err(err) => {
+                        let text = format!("{} could not be saved: {err}", file.name);
+                        room.log(&clock(), text);
+                    }
+                }
+                return;
+            }
             Action::StopSharing => {
                 active.cast.lock().unwrap().take();
                 Command::StopShare
@@ -734,6 +821,7 @@ impl App {
         let cast: Arc<Mutex<Option<Cast>>> = Arc::default();
         self.runtime.spawn(follow(
             events,
+            commands.clone(),
             shared.clone(),
             cast.clone(),
             self.ctx.clone(),
@@ -781,6 +869,7 @@ async fn watch_rooms(
 /// Keeps the model up to date with the session until the session ends.
 async fn follow(
     mut events: UnboundedReceiver<Event>,
+    commands: UnboundedSender<Command>,
     shared: Arc<Mutex<Shared>>,
     cast: Arc<Mutex<Option<Cast>>>,
     ctx: egui::Context,
@@ -801,7 +890,28 @@ async fn follow(
                 }
                 _ => {}
             }
+            // A picture is fetched as soon as it is offered, to be shown
+            // in the chat, unless it is a very large one.
+            let unasked = match &event {
+                Event::FileOffered { from, file }
+                    if is_picture(&file.name) && file.size <= files::SHOWN_UNASKED_AT_MOST =>
+                {
+                    Some((*from, file.id, file.name.clone()))
+                }
+                _ => None,
+            };
             shared.room.apply(event, now, &clock());
+            if let Some((from, id, name)) = unasked {
+                let folder = files::shown();
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => {
+                        let to = files::free_path(&folder, &name);
+                        shared.room.fetching(from, id, false);
+                        let _ = commands.send(Command::FetchFile { from, id, to });
+                    }
+                    Err(err) => tracing::warn!("cannot keep pictures to show: {err}"),
+                }
+            }
         }
         ctx.request_repaint();
     }
@@ -817,6 +927,8 @@ impl eframe::App for App {
         self.sync_rooms(ui.ctx());
         self.sync_audio(ui.ctx());
         self.sync_choices();
+        self.share_picked_files();
+        self.sync_pictures(ui.ctx());
         let picture = self.update_picture(ui.ctx());
         if self.ui.popped_out {
             self.popped_out_window(ui.ctx(), picture);
@@ -829,6 +941,7 @@ impl eframe::App for App {
             transmitting: self.talk.transmitting(),
             picture,
             codecs: &self.codecs,
+            thumbs: &self.thumbs,
         };
         let mic_level = f32::from_bits(self.lobby_level.load(Ordering::Relaxed));
         let actions = match &self.active {
@@ -880,6 +993,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        // The pictures that were fetched to be shown are not kept.
+        let _ = std::fs::remove_dir_all(files::shown());
         // Leave properly, so the others see us go and audio devices close.
         self.mic_check = None;
         if let Some(active) = self.active.take() {

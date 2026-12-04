@@ -4,6 +4,7 @@
 //! half-typed input in [`UiState`], and returns [`Action`]s for the caller
 //! to carry out.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -12,26 +13,37 @@ use egui::{
     Margin, Panel, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Slider, Stroke,
     StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType,
 };
-use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use flowerchat_client::audio::{AudioDevice, AudioDevices};
-use flowerchat_client::session::{ConnectionState, Route, ShareCodec};
+use flowerchat_client::session::{ConnectionState, FileId, Route, ShareCodec};
 use flowerchat_protocol::{PeerId, RoomInfo};
 
-use crate::model::{Directory, Entry, EntryKind, OwnShare, PeerRow, RoomModel, Watching};
+use crate::markdown;
+use crate::model::{
+    Directory, Entry, EntryKind, FileState, OwnShare, PeerRow, RoomModel, SharedFile, Watching,
+};
 use crate::palettes;
+use crate::pictures::{Thumb, Thumbs};
 use crate::screen::{Choice, Choices, Picked};
 use crate::settings::{DeviceChoice, MAX_RECEIVE_BUFFER_MS, SendMode, Settings};
 use crate::talk::GlobalKey;
 use crate::theme::{self, Palette, muted, strong};
 
 const SIDE_WIDTH: f32 = 232.0;
+/// The narrowest a column at the side of the window can be dragged.
+const SIDE_NARROWEST: f32 = 180.0;
+/// What the columns at the sides leave the middle of the window, however
+/// wide they are dragged.
+const MIDDLE_AT_LEAST: f32 = 300.0;
 /// The left column while a screen is open: it holds the list of people too.
 const STREAM_SIDE_WIDTH: f32 = 264.0;
 const CHAT_WIDTH: f32 = 300.0;
 /// Height of the bars above and below a shared screen.
 const BAR_HEIGHT: f32 = 44.0;
 const AUDIO_WIDTH: f32 = 280.0;
+/// The narrowest the audio settings, or the chat beside a screen, can be
+/// dragged.
+const AUDIO_NARROWEST: f32 = 240.0;
 const BIG_BUTTON_HEIGHT: f32 = 30.0;
 const ICON_SIZE: f32 = 16.0;
 /// Width of the panel that asks what to share, where the window has room.
@@ -43,6 +55,18 @@ const PALETTES_WIDTH: f32 = 230.0;
 /// Height of a room in the list of rooms, and of a person under it.
 const ROOM_HEIGHT: f32 = 28.0;
 const MEMBER_HEIGHT: f32 = 24.0;
+/// How far in from a room's left edge the people in it start.
+const MEMBER_INDENT: f32 = 29.0;
+/// Width of the button on someone's row that opens the screen they share.
+const WATCH_WIDTH: f32 = 52.0;
+/// Width of what a right-click on someone shows about them.
+const PERSON_WIDTH: f32 = 230.0;
+/// The tallest the field for a message grows before it scrolls.
+const DRAFT_HEIGHT: f32 = 132.0;
+/// The widest the card of a shared file gets.
+const FILE_WIDTH: f32 = 380.0;
+/// The largest a picture is drawn in the chat.
+const PICTURE_AT_MOST: Vec2 = Vec2::new(420.0, 300.0);
 
 pub enum Screen<'a> {
     /// Not in a room. `connecting` is set while a join is under way, and
@@ -72,6 +96,8 @@ pub struct Env<'a> {
     pub codecs: &'a [ShareCodec],
     /// The server's rooms and who is in them, as far as it has said.
     pub rooms: &'a Directory,
+    /// The pictures of the chat, as far as they have been read.
+    pub thumbs: &'a Thumbs,
 }
 
 /// A frame of a shared screen, ready to draw.
@@ -158,6 +184,24 @@ pub enum Action {
         volume: f32,
     },
     SendChat(String),
+    /// Let the user pick files and share them with the room.
+    AttachFiles,
+    /// Share these files with the room.
+    ShareFiles(Vec<PathBuf>),
+    /// Fetch a file a peer shares, to where downloads go.
+    FetchFile {
+        from: PeerId,
+        id: FileId,
+    },
+    /// Put a picture that was fetched to be shown where downloads go.
+    KeepFile {
+        from: PeerId,
+        id: FileId,
+    },
+    /// Show where a file is, in the system's file manager.
+    RevealFile(PathBuf),
+    /// Open a picture in whatever the system shows pictures with.
+    OpenFile(PathBuf),
     /// Play a sound on the chosen speakers.
     TestSpeakers,
     /// Let the user pick a screen and share it.
@@ -196,7 +240,7 @@ pub fn draw(ui: &mut Ui, screen: Screen<'_>, env: &Env<'_>, state: &mut UiState)
             error,
             mic_level,
         } if wide => {
-            side_panel("lobby").show(ui, |ui| {
+            side_panel(ui).show(ui, |ui| {
                 Panel::bottom("who")
                     .resizable(false)
                     .frame(Frame::new().inner_margin(Margin {
@@ -212,19 +256,7 @@ pub fn draw(ui: &mut Ui, screen: Screen<'_>, env: &Env<'_>, state: &mut UiState)
                     });
                 });
             });
-            Panel::right("lobby-audio")
-                .exact_size(AUDIO_WIDTH)
-                .resizable(false)
-                .frame(
-                    Frame::new()
-                        .fill(theme::colors().panel)
-                        .inner_margin(Margin::symmetric(16, 14)),
-                )
-                .show(ui, |ui| {
-                    ui.label(strong("Audio"));
-                    ui.add_space(8.0);
-                    audio_stacked(ui, env, state, &mut actions, Some(mic_level));
-                });
+            audio_side(ui, env, state, &mut actions, Some(mic_level));
             CentralPanel::default().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() / 2.0 - 40.0).max(0.0));
@@ -275,6 +307,17 @@ pub fn draw(ui: &mut Ui, screen: Screen<'_>, env: &Env<'_>, state: &mut UiState)
             if let Some(choices) = &state.share_choices {
                 share_picker(ui, choices, &mut actions);
             }
+            // Files dropped anywhere on the window are for the room.
+            let dropped: Vec<PathBuf> = ui.input(|input| {
+                let files = input.raw.dropped_files.iter();
+                files.map(|file| file.path().to_owned()).collect()
+            });
+            if !dropped.is_empty() {
+                actions.push(Action::ShareFiles(dropped));
+            }
+            if ui.input(|input| !input.raw.hovered_files.is_empty()) {
+                drop_hint(ui, &room.room);
+            }
         }
     }
     actions
@@ -295,7 +338,7 @@ fn rooms_to_join(
     let ready = named && !connecting;
     match env.rooms.rooms() {
         Some(rooms) => {
-            room_list(ui, rooms, None, ready, state, actions);
+            room_list(ui, rooms, None, false, ready, state, actions);
             ui.add_space(6.0);
             let mut other = std::mem::take(&mut state.other_room);
             if room_field(ui, &mut other, "Another room", ready) {
@@ -402,11 +445,14 @@ fn heading(text: &str) -> RichText {
 }
 
 /// The rooms with the people in each. A click on a room other than
-/// `current`, the one we are in, asks to join it.
+/// `current`, the one we are in, asks to join it. Of the people in that one
+/// more is known than their names, and `transmitting` says whether our own
+/// microphone is let out.
 fn room_list(
     ui: &mut Ui,
     rooms: &[RoomInfo],
-    current: Option<&str>,
+    current: Option<&RoomModel>,
+    transmitting: bool,
     enabled: bool,
     state: &mut UiState,
     actions: &mut Vec<Action>,
@@ -414,13 +460,19 @@ fn room_list(
     ui.label(heading("Rooms"));
     ui.spacing_mut().item_spacing.y = 2.0;
     for room in rooms {
-        let here = current == Some(room.name.as_str());
+        let ours = current.filter(|current| current.room == room.name);
+        let here = ours.is_some();
         if room_row(ui, &room.name, here, enabled && !here).clicked() {
             state.room = room.name.clone();
             actions.push(Action::Join);
         }
-        for peer in &room.peers {
-            member_row(ui, &peer.name);
+        match ours {
+            Some(ours) => people_list(ui, ours, transmitting, MEMBER_INDENT, actions),
+            None => {
+                for peer in &room.peers {
+                    member_row(ui, &Member::elsewhere(&peer.name));
+                }
+            }
         }
     }
 }
@@ -478,9 +530,50 @@ fn room_row(ui: &mut Ui, name: &str, here: bool, enabled: bool) -> egui::Respons
     }
 }
 
+/// What is known of the voice of someone in the list of rooms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Voice {
+    /// In a room we are not in, of which the server tells the names only.
+    Unknown,
+    Quiet,
+    Speaking,
+    Muted,
+    /// In our room, and not connected to us, or not yet.
+    Unconnected,
+}
+
+/// Someone in the list of rooms, and how to draw their row.
+struct Member<'a> {
+    name: &'a str,
+    voice: Voice,
+    /// Whether this is ourselves.
+    you: bool,
+    /// How far in from the left the row starts.
+    indent: f32,
+    /// Room kept free at the right end, for what the caller draws there.
+    reserved: f32,
+    /// Whether the row answers to the pointer.
+    clickable: bool,
+}
+
+impl<'a> Member<'a> {
+    /// Someone in a room we are not in.
+    fn elsewhere(name: &'a str) -> Self {
+        Self {
+            name,
+            voice: Voice::Unknown,
+            you: false,
+            indent: MEMBER_INDENT,
+            reserved: 0.0,
+            clickable: false,
+        }
+    }
+}
+
 /// Someone in a room of the list: their initial on a disc of a colour that
-/// is theirs by their name, and the name.
-fn member_row(ui: &mut Ui, name: &str) {
+/// is theirs by their name, and the name. Whoever speaks gets a ring around
+/// the disc, and whoever is muted a struck-out microphone.
+fn member_row(ui: &mut Ui, member: &Member<'_>) -> egui::Response {
     const DISCS: [Color32; 6] = [
         Color32::from_rgb(0x58, 0x65, 0xF2),
         Color32::from_rgb(0x2D, 0x8A, 0x55),
@@ -489,13 +582,33 @@ fn member_row(ui: &mut Ui, name: &str) {
         Color32::from_rgb(0xD0, 0x3A, 0x3E),
         Color32::from_rgb(0x2B, 0x7F, 0xB8),
     ];
+    let colors = theme::colors();
+    let name = member.name;
     let size = Vec2::new(ui.available_width(), MEMBER_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
+    let (sense, kind) = if member.clickable {
+        (Sense::click(), WidgetType::Button)
+    } else {
+        (Sense::hover(), WidgetType::Label)
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| WidgetInfo::labeled(kind, true, name));
     let painter = ui.painter_at(rect);
+    if member.clickable && (response.hovered() || response.context_menu_opened()) {
+        painter.rect_filled(rect, CornerRadius::same(theme::RADIUS), colors.control);
+    }
+    // Someone we have no connection to is drawn fainter.
+    let faint = if member.voice == Voice::Unconnected {
+        0.45
+    } else {
+        1.0
+    };
     let sum: usize = name.bytes().map(usize::from).sum();
-    let centre = rect.left_center() + Vec2::new(41.0, 0.0);
-    painter.circle_filled(centre, 9.0, DISCS[sum % DISCS.len()]);
+    let centre = rect.left_center() + Vec2::new(member.indent + 12.0, 0.0);
+    let disc = DISCS[sum % DISCS.len()].gamma_multiply(faint);
+    painter.circle_filled(centre, 9.0, disc);
+    if member.voice == Voice::Speaking {
+        painter.circle_stroke(centre, 11.0, Stroke::new(2.0, colors.accent));
+    }
     let initial: String = name
         .trim()
         .chars()
@@ -507,15 +620,187 @@ fn member_row(ui: &mut Ui, name: &str) {
         Align2::CENTER_CENTER,
         initial,
         FontId::new(theme::TINY, theme::semibold()),
-        Color32::WHITE,
+        Color32::WHITE.gamma_multiply(faint),
     );
-    painter.text(
-        rect.left_center() + Vec2::new(58.0, 0.0),
+
+    let mut right = rect.right() - member.reserved;
+    if member.voice == Voice::Muted {
+        painter.text(
+            egui::pos2(right - 4.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            icon::MICROPHONE_SLASH,
+            FontId::proportional(14.0),
+            colors.warn,
+        );
+        right -= 22.0;
+    }
+    let (font, ink) = match member.voice {
+        Voice::Speaking => (FontId::new(theme::SMALL, theme::semibold()), colors.text),
+        Voice::Unconnected => (FontId::proportional(theme::SMALL), colors.muted),
+        _ => (FontId::proportional(theme::SMALL), colors.text),
+    };
+    // A long name stops short of what is at the right end of the row.
+    let left = centre.x + 17.0;
+    let space = Rect::from_min_max(
+        egui::pos2(left, rect.top()),
+        egui::pos2(right.max(left), rect.bottom()),
+    );
+    let names = painter.with_clip_rect(space);
+    let written = names.text(
+        egui::pos2(left, rect.center().y),
         Align2::LEFT_CENTER,
         name,
-        FontId::proportional(theme::SMALL),
-        theme::colors().text,
+        font,
+        ink,
     );
+    if member.you {
+        names.text(
+            egui::pos2(written.right() + 5.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "(you)",
+            FontId::proportional(theme::TINY),
+            colors.muted,
+        );
+    }
+    response
+}
+
+/// The people in the room we are in, ourselves first: who speaks, who is
+/// muted, and who shares a screen, with a button to watch it. The rest
+/// about someone is a right-click away.
+fn people_list(
+    ui: &mut Ui,
+    room: &RoomModel,
+    transmitting: bool,
+    indent: f32,
+    actions: &mut Vec<Action>,
+) {
+    let me = &room.me;
+    let voice = if me.muted {
+        Voice::Muted
+    } else if me.speaking && transmitting {
+        Voice::Speaking
+    } else {
+        Voice::Quiet
+    };
+    member_row(
+        ui,
+        &Member {
+            name: &me.name,
+            voice,
+            you: true,
+            indent,
+            reserved: 0.0,
+            clickable: false,
+        },
+    );
+    for peer in &room.peers {
+        peer_row(ui, room, peer, indent, actions);
+    }
+}
+
+/// One of the others in our room.
+fn peer_row(ui: &mut Ui, room: &RoomModel, peer: &PeerRow, indent: f32, actions: &mut Vec<Action>) {
+    let colors = theme::colors();
+    let watched = room.watching.as_ref().is_some_and(|w| w.id == peer.id);
+    let voice = if !peer.connected() {
+        Voice::Unconnected
+    } else if peer.muted {
+        Voice::Muted
+    } else if peer.speaking {
+        Voice::Speaking
+    } else {
+        Voice::Quiet
+    };
+    let reserved = match &peer.sharing {
+        None => 0.0,
+        Some(_) if watched => 24.0,
+        Some(_) => WATCH_WIDTH + 6.0,
+    };
+    let response = member_row(
+        ui,
+        &Member {
+            name: &peer.name,
+            voice,
+            you: false,
+            indent,
+            reserved,
+            clickable: true,
+        },
+    );
+    let rect = response.rect;
+    if peer.sharing.is_some() && watched {
+        // The screen that is open already.
+        ui.painter().text(
+            rect.right_center() - Vec2::new(4.0, 0.0),
+            Align2::RIGHT_CENTER,
+            icon::MONITOR,
+            FontId::proportional(ICON_SIZE),
+            colors.accent,
+        );
+    } else if peer.sharing.is_some() {
+        let spot = Rect::from_min_max(
+            egui::pos2(rect.right() - WATCH_WIDTH, rect.top() + 2.0),
+            egui::pos2(rect.right(), rect.bottom() - 2.0),
+        );
+        // On top of the row, so that a click here is not one on the row.
+        let button = ui.interact(spot, response.id.with("watch"), Sense::click());
+        button.widget_info(|| {
+            let label = format!("Watch {}'s screen", peer.name);
+            WidgetInfo::labeled(WidgetType::Button, true, label)
+        });
+        let fill = if button.hovered() {
+            colors.accent.gamma_multiply(0.85)
+        } else {
+            colors.accent
+        };
+        ui.painter()
+            .rect_filled(spot, CornerRadius::same(theme::RADIUS), fill);
+        ui.painter().text(
+            spot.center(),
+            Align2::CENTER_CENTER,
+            "Watch",
+            FontId::new(theme::SMALL, theme::semibold()),
+            colors.on_accent,
+        );
+        if button
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            actions.push(Action::Watch(peer.id));
+        }
+    }
+    person_menu(&response, peer, actions);
+}
+
+/// What a right-click on someone shows: how the connection to them is
+/// doing, and how loud they are played.
+fn person_menu(response: &egui::Response, peer: &PeerRow, actions: &mut Vec<Action>) {
+    Popup::context_menu(response)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(popup_frame().inner_margin(Margin::symmetric(12, 10)))
+        .width(PERSON_WIDTH)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(peer_name(peer));
+            ui.add_space(2.0);
+            let stats = &peer.stats;
+            kv(ui, "Status", status(peer).text());
+            kv(ui, "Route", route(peer));
+            kv(ui, "Delay", millis(stats.round_trip_ms));
+            kv(ui, "Loss", percent(stats.loss_percent));
+            kv(ui, "Jitter", millis(stats.jitter_ms));
+            kv(ui, "Receiving", kbps(stats.receiving_kbps));
+            if peer.connected() {
+                ui.add_space(4.0);
+                row(ui, 20.0, |ui| {
+                    ui.label(muted("Volume"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        volume_rtl(ui, peer, 110.0, actions);
+                    });
+                });
+            }
+        });
 }
 
 // --- Room, wide -------------------------------------------------------------
@@ -528,7 +813,7 @@ fn room_wide(
     actions: &mut Vec<Action>,
 ) {
     let mode = mode_text(env, state);
-    side_panel("room").show(ui, |ui| {
+    side_panel(ui).show(ui, |ui| {
         Panel::bottom("me")
             .resizable(false)
             .frame(Frame::new().inner_margin(Margin {
@@ -561,21 +846,23 @@ fn room_wide(
             app_name(ui, &mut state.settings);
             ui.add_space(6.0);
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                // The rooms, to go from this one to another with a click.
-                // Without a list, the name of this one.
-                match env.rooms.rooms() {
+                // The rooms, to go from this one to another with a click,
+                // and under this one the people in it. Without a list, the
+                // name of this one over them.
+                ui.scope(|ui| match env.rooms.rooms() {
                     Some(rooms) => {
-                        ui.scope(|ui| {
-                            room_list(ui, rooms, Some(&room.room), true, state, actions);
-                        });
-                        ui.add_space(8.0);
+                        let transmitting = env.transmitting;
+                        room_list(ui, rooms, Some(room), transmitting, true, state, actions);
                     }
                     None => {
                         ui.add_space(4.0);
                         ui.label(theme::title(&room.room));
                         ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        people_list(ui, room, env.transmitting, 0.0, actions);
                     }
-                }
+                });
+                ui.add_space(8.0);
                 kv(ui, "Server", &room.server);
                 kv(ui, "Status", "Connected");
                 kv(ui, "People", (room.peers.len() + 1).to_string());
@@ -583,15 +870,7 @@ fn room_wide(
         });
     });
 
-    Panel::right("chat")
-        .exact_size(CHAT_WIDTH)
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(theme::colors().panel)
-                .inner_margin(Margin::symmetric(14, 12)),
-        )
-        .show(ui, |ui| chat(ui, room, state, actions, true));
+    audio_side(ui, env, state, actions, None);
 
     CentralPanel::default()
         .frame(
@@ -600,97 +879,20 @@ fn room_wide(
                 .inner_margin(Margin::symmetric(16, 12)),
         )
         .show(ui, |ui| {
-            Panel::bottom("audio")
+            Panel::top("room-header")
                 .resizable(false)
+                .show_separator_line(false)
                 .frame(Frame::new().inner_margin(Margin {
-                    top: 10,
+                    bottom: 6,
                     ..Margin::ZERO
                 }))
-                .show(ui, |ui| audio_columns(ui, env, state, actions));
-            CentralPanel::no_frame().show(ui, |ui| {
-                row(ui, 20.0, |ui| {
-                    ui.label(strong("People"));
-                    ui.label(muted(headcount(room)));
-                });
-                ui.add_space(4.0);
-                people_table(ui, room, actions);
-            });
-        });
-}
-
-fn people_table(ui: &mut Ui, room: &RoomModel, actions: &mut Vec<Action>) {
-    let numeric = |ui: &mut Ui, text: RichText| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(text));
-    };
-    let heading = |text: &str| {
-        RichText::new(text)
-            .size(theme::TINY)
-            .color(theme::colors().muted)
-    };
-
-    TableBuilder::new(ui)
-        .cell_layout(Layout::left_to_right(Align::Center))
-        .column(Column::exact(18.0))
-        .column(Column::remainder().at_least(64.0))
-        .column(Column::exact(96.0))
-        .column(Column::exact(56.0))
-        .column(Column::exact(52.0))
-        .column(Column::exact(44.0))
-        .column(Column::exact(48.0))
-        .column(Column::exact(70.0))
-        .column(Column::exact(70.0))
-        .column(Column::exact(118.0))
-        .header(24.0, |mut header| {
-            header.col(|_| {});
-            for text in ["Name", "Status", "Route"] {
-                header.col(|ui| {
-                    ui.label(heading(text));
-                });
-            }
-            for text in ["Delay", "Loss", "Jitter", "Receiving"] {
-                header.col(|ui| numeric(ui, heading(text)));
-            }
-            // Left-aligned text straight after right-aligned figures needs
-            // some air.
-            for text in ["Screen", "Volume"] {
-                header.col(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(heading(text));
-                });
-            }
-        })
-        .body(|mut body| {
-            for peer in &room.peers {
-                body.row(theme::ROW_HEIGHT, |mut cells| {
-                    let stats = &peer.stats;
-                    cells.col(|ui| indicator(ui, peer));
-                    cells.col(|ui| {
-                        ui.label(peer_name(peer));
-                    });
-                    cells.col(|ui| {
-                        ui.label(status(peer));
-                    });
-                    cells.col(|ui| {
-                        ui.label(figure(route(peer)));
-                    });
-                    cells.col(|ui| numeric(ui, figure(millis(stats.round_trip_ms))));
-                    cells.col(|ui| numeric(ui, figure(percent(stats.loss_percent))));
-                    cells.col(|ui| numeric(ui, figure(millis(stats.jitter_ms))));
-                    cells.col(|ui| numeric(ui, figure(kbps(stats.receiving_kbps))));
-                    cells.col(|ui| {
-                        ui.add_space(6.0);
-                        if peer.sharing.is_none() {
-                            ui.label(figure("–".into()));
-                        } else if watch_button(ui, peer).clicked() {
-                            actions.push(Action::Watch(peer.id));
-                        }
-                    });
-                    cells.col(|ui| {
-                        ui.add_space(6.0);
-                        volume(ui, peer, 62.0, actions);
+                .show(ui, |ui| {
+                    row(ui, 20.0, |ui| {
+                        ui.label(strong(&room.room));
+                        ui.add(egui::Label::new(muted(headcount(room))).truncate());
                     });
                 });
-            }
+            chat(ui, room, env, state, actions, false);
         });
 }
 
@@ -777,7 +979,7 @@ fn room_narrow(
                     people_rows(ui, room, 72.0, actions);
                 });
             }
-            Tab::Chat => chat(ui, room, state, actions, false),
+            Tab::Chat => chat(ui, room, env, state, actions, false),
             Tab::Screens => screens_tab(ui, room, env, state, actions),
             Tab::Audio => {
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -838,89 +1040,84 @@ fn room_stream(
     actions: &mut Vec<Action>,
 ) {
     let mode = mode_text(env, state);
-    Panel::left("stream-people")
-        .exact_size(STREAM_SIDE_WIDTH)
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(theme::colors().panel)
-                .inner_margin(Margin::symmetric(14, 12)),
-        )
-        .show(ui, |ui| {
-            Panel::bottom("me")
-                .resizable(false)
-                .frame(Frame::new().inner_margin(Margin {
-                    top: 10,
-                    ..Margin::ZERO
-                }))
-                .show(ui, |ui| {
-                    let screen = Some((&mut state.settings, env.codecs));
-                    me_block(ui, room, mode, screen, actions);
-                });
-            CentralPanel::no_frame().show(ui, |ui| {
-                row(ui, 36.0, |ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Leave").clicked() {
-                            actions.push(Action::Leave);
-                        }
-                        palette_picker(ui, &mut state.settings);
-                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            ui.label(strong(&room.room).size(15.0));
-                            let status = format!(
-                                "Connected · {} · {}",
-                                room.peers.len() + 1,
-                                clock(room.in_room)
-                            );
-                            ui.add(egui::Label::new(muted(status)).truncate());
-                        });
+    let people = Panel::left("stream-people").frame(
+        Frame::new()
+            .fill(theme::colors().panel)
+            .inner_margin(Margin::symmetric(14, 12)),
+    );
+    adjustable(people, ui, STREAM_SIDE_WIDTH, SIDE_NARROWEST).show(ui, |ui| {
+        Panel::bottom("me")
+            .resizable(false)
+            .frame(Frame::new().inner_margin(Margin {
+                top: 10,
+                ..Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                let screen = Some((&mut state.settings, env.codecs));
+                me_block(ui, room, mode, screen, actions);
+            });
+        CentralPanel::no_frame().show(ui, |ui| {
+            row(ui, 36.0, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Leave").clicked() {
+                        actions.push(Action::Leave);
+                    }
+                    palette_picker(ui, &mut state.settings);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(strong(&room.room).size(15.0));
+                        let status = format!(
+                            "Connected · {} · {}",
+                            room.peers.len() + 1,
+                            clock(room.in_room)
+                        );
+                        ui.add(egui::Label::new(muted(status)).truncate());
                     });
-                });
-                ui.add_space(6.0);
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    people_rows(ui, room, 60.0, actions);
                 });
             });
+            ui.add_space(6.0);
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                people_list(ui, room, env.transmitting, 0.0, actions);
+            });
         });
+    });
 
-    Panel::right("beside-screen")
-        .exact_size(CHAT_WIDTH)
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(theme::colors().panel)
-                .inner_margin(Margin::symmetric(14, 10)),
-        )
-        .show(ui, |ui| {
-            Panel::top("beside-screen-tabs")
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().inner_margin(Margin {
-                    bottom: 8,
-                    ..Margin::ZERO
-                }))
-                .show(ui, |ui| {
-                    row(ui, theme::CONTROL_HEIGHT, |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for (beside, label) in [(Beside::Chat, "Chat"), (Beside::Audio, "Audio")] {
-                            let selected = state.beside_screen == beside;
-                            if ui.add(tab_button(label, selected)).clicked() {
-                                state.beside_screen = beside;
-                            }
+    let beside = Panel::right("beside-screen").frame(
+        Frame::new()
+            .fill(theme::colors().panel)
+            .inner_margin(Margin::symmetric(14, 10)),
+    );
+    adjustable(beside, ui, CHAT_WIDTH, AUDIO_NARROWEST).show(ui, |ui| {
+        Panel::top("beside-screen-tabs")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().inner_margin(Margin {
+                bottom: 8,
+                ..Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                row(ui, theme::CONTROL_HEIGHT, |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (beside, label) in [(Beside::Chat, "Chat"), (Beside::Audio, "Audio")] {
+                        let selected = state.beside_screen == beside;
+                        if ui.add(tab_button(label, selected)).clicked() {
+                            state.beside_screen = beside;
                         }
+                    }
+                });
+            });
+        match state.beside_screen {
+            Beside::Chat => chat(ui, room, env, state, actions, false),
+            Beside::Audio => {
+                CentralPanel::no_frame().show(ui, |ui| {
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        audio_stacked(ui, env, state, actions, None);
                     });
                 });
-            match state.beside_screen {
-                Beside::Chat => chat(ui, room, state, actions, false),
-                Beside::Audio => {
-                    CentralPanel::no_frame().show(ui, |ui| {
-                        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                            audio_stacked(ui, env, state, actions, None);
-                        });
-                    });
-                }
             }
-        });
+        }
+    });
 
     let name = sharer_name(room, watching);
     let figures = StreamFigures::of(room, watching, state);
@@ -1112,15 +1309,13 @@ fn room_maximized(
         });
 
     if state.chat_while_maximized {
-        Panel::right("maximized-chat")
-            .exact_size(CHAT_WIDTH)
-            .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(theme::colors().panel)
-                    .inner_margin(Margin::symmetric(14, 12)),
-            )
-            .show(ui, |ui| chat(ui, room, state, actions, true));
+        let panel = Panel::right("maximized-chat").frame(
+            Frame::new()
+                .fill(theme::colors().panel)
+                .inner_margin(Margin::symmetric(14, 12)),
+        );
+        adjustable(panel, ui, CHAT_WIDTH, AUDIO_NARROWEST)
+            .show(ui, |ui| chat(ui, room, env, state, actions, true));
     }
 
     CentralPanel::default()
@@ -1359,32 +1554,25 @@ fn tab_button<'a>(label: &str, selected: bool) -> Button<'a> {
 
 // --- Audio settings ---------------------------------------------------------
 
-/// The audio settings side by side, for under the people table.
-fn audio_columns(ui: &mut Ui, env: &Env<'_>, state: &mut UiState, actions: &mut Vec<Action>) {
-    ui.label(strong("Audio"));
-    ui.add_space(2.0);
-    ui.spacing_mut().item_spacing.x = 20.0;
-    ui.columns(3, |columns| {
-        let [devices, processing, send] = columns else {
-            return;
-        };
-        // Columns stretch what is put in them to their full width, which
-        // suits neither text nor small controls.
-        let column = |ui: &mut Ui, contents: &mut dyn FnMut(&mut Ui)| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                contents(ui);
-            });
-        };
-        column(devices, &mut |ui| {
-            device_pickers(ui, env, state, actions, None);
+/// The audio settings in a column down the right of the window.
+fn audio_side(
+    ui: &mut Ui,
+    env: &Env<'_>,
+    state: &mut UiState,
+    actions: &mut Vec<Action>,
+    mic_level: Option<f32>,
+) {
+    let panel = Panel::right("side-audio").frame(
+        Frame::new()
+            .fill(theme::colors().panel)
+            .inner_margin(Margin::symmetric(16, 14)),
+    );
+    adjustable(panel, ui, AUDIO_WIDTH, AUDIO_NARROWEST).show(ui, |ui| {
+        ui.label(strong("Audio"));
+        ui.add_space(8.0);
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            audio_stacked(ui, env, state, actions, mic_level);
         });
-        column(processing, &mut |ui| {
-            microphone_processing(ui, state);
-            ui.add_space(4.0);
-            receive_buffer(ui, state, false);
-        });
-        column(send, &mut |ui| send_voice(ui, env, state));
     });
 }
 
@@ -1729,15 +1917,37 @@ fn readout(ui: &mut Ui, text: &str, color: egui::Color32) {
 
 // --- Shared pieces ----------------------------------------------------------
 
-fn side_panel(id: &'static str) -> Panel {
-    Panel::left(id)
-        .exact_size(SIDE_WIDTH)
-        .resizable(false)
-        .frame(
-            Frame::new()
-                .fill(theme::colors().panel)
-                .inner_margin(Margin::symmetric(16, 14)),
-        )
+/// The column down the left of the window, with the rooms. It has one id in
+/// the lobby and in a room, and so one width.
+fn side_panel(ui: &Ui) -> Panel {
+    let panel = Panel::left("side").frame(
+        Frame::new()
+            .fill(theme::colors().panel)
+            .inner_margin(Margin::symmetric(16, 14)),
+    );
+    adjustable(panel, ui, SIDE_WIDTH, SIDE_NARROWEST)
+}
+
+/// A column at the side of the window whose inner edge can be dragged, from
+/// `narrowest` to what leaves the middle of the window its share. It starts
+/// out `width` wide, and the width it is dragged to is remembered.
+fn adjustable(panel: Panel, ui: &Ui, width: f32, narrowest: f32) -> Panel {
+    let window = ui.ctx().content_rect().width();
+    let widest = ((window - MIDDLE_AT_LEAST) / 2.0).max(width);
+    panel
+        .resizable(true)
+        .default_size(width)
+        .size_range(narrowest..=widest)
+}
+
+/// The frame of a list or a card that opens over the window.
+fn popup_frame() -> Frame {
+    let colors = theme::colors();
+    Frame::new()
+        .fill(colors.panel)
+        .stroke(Stroke::new(1.0, colors.border))
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::same(6))
 }
 
 /// The name of the app, and beside it the button for its colours.
@@ -1754,7 +1964,6 @@ fn app_name(ui: &mut Ui, settings: &mut Settings) {
 /// palette changes the colours at once and leaves the list open, so that
 /// one after the other can be tried.
 fn palette_picker(ui: &mut Ui, settings: &mut Settings) {
-    let colors = theme::colors();
     let glyph = RichText::new(icon::PALETTE).size(ICON_SIZE);
     let button = ui
         .add(Button::new(glyph).min_size(Vec2::splat(theme::CONTROL_HEIGHT)))
@@ -1764,14 +1973,9 @@ fn palette_picker(ui: &mut Ui, settings: &mut Settings) {
     // As many as fit in the window, and the rest by scrolling.
     let room = ui.ctx().content_rect().height() - 2.0 * BAR_HEIGHT;
     let height = room.clamp(3.0 * CHOICE_HEIGHT, 12.5 * CHOICE_HEIGHT);
-    let frame = Frame::new()
-        .fill(colors.panel)
-        .stroke(Stroke::new(1.0, colors.border))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
-        .inner_margin(Margin::same(6));
     Popup::menu(&button)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .frame(frame)
+        .frame(popup_frame())
         .width(PALETTES_WIDTH)
         .show(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -2243,6 +2447,7 @@ fn icon_label(glyph: &str, label: &str, color: egui::Color32, heavy: bool) -> La
 fn chat(
     ui: &mut Ui,
     room: &RoomModel,
+    env: &Env<'_>,
     state: &mut UiState,
     actions: &mut Vec<Action>,
     titled: bool,
@@ -2255,27 +2460,7 @@ fn chat(
             top: 8,
             ..Margin::ZERO
         }))
-        .show(ui, |ui| {
-            row(ui, theme::CONTROL_HEIGHT, |ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let send = ui.button("Send").clicked();
-                    let field = ui.add(
-                        TextEdit::singleline(&mut state.chat_draft)
-                            .hint_text(format!("Message {}", room.room))
-                            .desired_width(f32::INFINITY)
-                            .margin(Margin::symmetric(8, 5)),
-                    );
-                    let entered =
-                        field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let text = state.chat_draft.trim();
-                    if (send || entered) && !text.is_empty() {
-                        actions.push(Action::SendChat(text.to_owned()));
-                        state.chat_draft.clear();
-                        field.request_focus();
-                    }
-                });
-            });
-        });
+        .show(ui, |ui| composer(ui, room, state, actions));
 
     CentralPanel::no_frame().show(ui, |ui| {
         if titled {
@@ -2287,14 +2472,105 @@ fn chat(
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                for entry in &room.timeline {
-                    timeline_entry(ui, entry);
+                for (place, entry) in room.timeline.iter().enumerate() {
+                    ui.push_id(place, |ui| {
+                        timeline_entry(ui, entry, env, actions);
+                    });
                 }
             });
     });
 }
 
-fn timeline_entry(ui: &mut Ui, entry: &Entry) {
+/// Where a message is written: the button that attaches files, the field,
+/// which grows with what is typed into it, and the button that sends.
+/// Enter sends too, and Shift with Enter starts a new line.
+fn composer(ui: &mut Ui, room: &RoomModel, state: &mut UiState, actions: &mut Vec<Action>) {
+    let id = egui::Id::new("chat-draft");
+    let typing = ui.memory(|memory| memory.has_focus(id));
+    let shift = ui.input(|input| input.modifiers.shift);
+    // Taken before the field sees it, which would make a new line of it.
+    let entered = typing
+        && !shift
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    let button = Vec2::splat(theme::CONTROL_HEIGHT);
+    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+        let send = ui
+            .add(Button::new("Send").min_size(Vec2::new(0.0, button.y)))
+            .clicked();
+        let width = ui.available_width() - button.x - ui.spacing().item_spacing.x;
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, button.y),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ScrollArea::vertical()
+                    .max_height(DRAFT_HEIGHT)
+                    .show(ui, |ui| {
+                        ui.add(
+                            TextEdit::multiline(&mut state.chat_draft)
+                                .id(id)
+                                .hint_text(format!("Message {}", room.room))
+                                .desired_rows(1)
+                                .desired_width(f32::INFINITY)
+                                .margin(Margin::symmetric(8, 5)),
+                        );
+                    });
+            },
+        );
+        let glyph = RichText::new(icon::PAPERCLIP).size(ICON_SIZE);
+        let attach = ui
+            .add(Button::new(glyph).min_size(button))
+            .on_hover_text("Share files with the room. They can be dropped on the window too.");
+        attach.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Attach files"));
+        if attach.clicked() {
+            actions.push(Action::AttachFiles);
+        }
+        let text = state.chat_draft.trim();
+        if (send || entered) && !text.is_empty() {
+            actions.push(Action::SendChat(text.to_owned()));
+            state.chat_draft.clear();
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
+    });
+}
+
+/// Says, over the whole window, what dropping the files held over it does.
+fn drop_hint(ui: &Ui, room: &str) {
+    let colors = theme::colors();
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint"));
+    let painter = ui.ctx().layer_painter(layer);
+    let window = ui.ctx().content_rect();
+    painter.rect_filled(
+        window,
+        CornerRadius::ZERO,
+        colors.background.gamma_multiply(0.9),
+    );
+    painter.rect_stroke(
+        window.shrink(12.0),
+        CornerRadius::same(theme::RADIUS * 2),
+        Stroke::new(2.0, colors.accent),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        window.center(),
+        Align2::CENTER_CENTER,
+        format!("Drop to share with {room}"),
+        FontId::new(theme::TITLE, theme::semibold()),
+        colors.text,
+    );
+}
+
+fn timeline_entry(ui: &mut Ui, entry: &Entry, env: &Env<'_>, actions: &mut Vec<Action>) {
+    let head = |ui: &mut Ui, from: &str| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(strong(from));
+            ui.label(
+                RichText::new(&entry.time)
+                    .size(theme::TINY)
+                    .color(theme::colors().muted),
+            );
+        });
+    };
     match &entry.kind {
         EntryKind::Event(text) => {
             ui.label(muted(format!("{} · {text}", entry.time)));
@@ -2302,18 +2578,132 @@ fn timeline_entry(ui: &mut Ui, entry: &Entry) {
         EntryKind::Message { from, text } => {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(strong(from));
-                    ui.label(
-                        RichText::new(&entry.time)
-                            .size(theme::TINY)
-                            .color(theme::colors().muted),
-                    );
-                });
-                ui.label(text);
+                head(ui, from);
+                markdown::draw(ui, text);
             });
         }
+        EntryKind::File { from, file } => {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                head(ui, from);
+                shared_file(ui, file, env, actions);
+            });
+        }
+    }
+}
+
+/// A file someone shares: the picture itself if it is one and it is here,
+/// and a card with its name, how far it has come and what can be done
+/// with it.
+fn shared_file(ui: &mut Ui, file: &SharedFile, env: &Env<'_>, actions: &mut Vec<Action>) {
+    let colors = theme::colors();
+    let shown = file.path().filter(|_| file.is_picture());
+    if let Some(path) = shown
+        && let Some(Thumb::Ready(picture)) = env.thumbs.get(path)
+    {
+        let size = picture.size_vec2();
+        let most = Vec2::new(
+            ui.available_width().min(PICTURE_AT_MOST.x),
+            PICTURE_AT_MOST.y,
+        );
+        let scale = (most.x / size.x).min(most.y / size.y).min(1.0);
+        let image = egui::Image::new((picture.id(), size * scale))
+            .corner_radius(CornerRadius::same(theme::RADIUS))
+            .sense(Sense::click());
+        let response = ui
+            .add(image)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| {
+            let label = format!("Open {}", file.name);
+            WidgetInfo::labeled(WidgetType::Button, true, label)
+        });
+        if response.clicked() {
+            actions.push(Action::OpenFile(path.to_owned()));
+        }
+    }
+
+    let size = file_size(file.size);
+    let (detail, problem) = match &file.state {
+        FileState::Offered => (size, false),
+        FileState::Fetching { received } => (format!("{} of {size}", file_size(*received)), false),
+        FileState::Here { kept: false, .. } => (size, false),
+        FileState::Here { kept: true, .. } if file.owner.is_none() => {
+            (format!("{size} · shared from this computer"), false)
+        }
+        FileState::Here { kept: true, .. } => (format!("{size} · downloaded"), false),
+        FileState::Failed(reason) => (format!("Could not be fetched: {reason}"), true),
+        FileState::Gone => ("Whoever shared it left before it was fetched".into(), true),
+    };
+    Frame::new()
+        .fill(colors.control)
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width().min(FILE_WIDTH) - 20.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 4.0;
+            row(ui, 36.0, |ui| {
+                let glyph = if file.is_picture() {
+                    icon::IMAGE
+                } else {
+                    icon::FILE
+                };
+                let (spot, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                ui.painter().text(
+                    spot.center(),
+                    Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::new(22.0, theme::icons()),
+                    colors.muted,
+                );
+                // The button is placed first, from the right, so that it
+                // is the name that gives way when space runs out.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    file_button(ui, file, actions);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space(2.0);
+                        ui.add(egui::Label::new(strong(&file.name)).truncate());
+                        let detail = if problem {
+                            muted(detail).color(colors.warn)
+                        } else {
+                            muted(detail)
+                        };
+                        ui.add(egui::Label::new(detail).truncate());
+                    });
+                });
+            });
+            if let FileState::Fetching { received } = file.state {
+                meter(ui, received as f32 / file.size.max(1) as f32);
+            }
+        });
+}
+
+/// What can be done with a shared file as it stands, if anything.
+fn file_button(ui: &mut Ui, file: &SharedFile, actions: &mut Vec<Action>) {
+    let label = |ui: &mut Ui, text: &str| {
+        let button = ui.button(text);
+        button.widget_info(|| {
+            let label = format!("{text} {}", file.name);
+            WidgetInfo::labeled(WidgetType::Button, true, label)
+        });
+        button.clicked()
+    };
+    let id = file.id;
+    let offer = match (&file.state, file.owner) {
+        (FileState::Offered, Some(from)) => Some(("Download", Action::FetchFile { from, id })),
+        (FileState::Failed(_), Some(from)) => Some(("Try again", Action::FetchFile { from, id })),
+        (FileState::Here { kept: false, .. }, Some(from)) => {
+            Some(("Save", Action::KeepFile { from, id }))
+        }
+        (FileState::Here { path, kept: true }, _) => {
+            Some(("Show in folder", Action::RevealFile(path.clone())))
+        }
+        _ => None,
+    };
+    if let Some((text, action)) = offer
+        && label(ui, text)
+    {
+        actions.push(action);
     }
 }
 
@@ -2353,15 +2743,8 @@ fn meter(ui: &mut Ui, level: f32) {
     }
 }
 
-fn volume(ui: &mut Ui, peer: &PeerRow, width: f32, actions: &mut Vec<Action>) {
-    if !peer.connected() {
-        return;
-    }
-    volume_slider(ui, peer, width, actions);
-    ui.label(muted(volume_text(peer)));
-}
-
-/// The same control for layouts that place widgets from the right.
+/// How loud someone is played, for layouts that place widgets from the
+/// right: the percentage, and the slider left of it.
 fn volume_rtl(ui: &mut Ui, peer: &PeerRow, width: f32, actions: &mut Vec<Action>) {
     if !peer.connected() {
         return;
@@ -2479,7 +2862,7 @@ fn headcount(room: &RoomModel) -> String {
 fn message_count(room: &RoomModel) -> usize {
     room.timeline
         .iter()
-        .filter(|entry| matches!(entry.kind, EntryKind::Message { .. }))
+        .filter(|entry| !matches!(entry.kind, EntryKind::Event(_)))
         .count()
 }
 
@@ -2593,14 +2976,22 @@ impl StreamFigures {
     }
 }
 
-/// A figure in a table cell; dashes for missing values are dimmed.
-fn figure(text: String) -> RichText {
-    let color = if text == "–" {
-        theme::colors().muted
-    } else {
-        theme::colors().text
-    };
-    RichText::new(text).color(color)
+/// The size of a file, in the unit that suits it.
+fn file_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["kB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return match bytes {
+            1 => "1 byte".into(),
+            bytes => format!("{bytes} bytes"),
+        };
+    }
+    let mut size = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while size >= 999.95 && unit + 1 < UNITS.len() {
+        size /= 1000.0;
+        unit += 1;
+    }
+    format!("{size:.1} {}", UNITS[unit])
 }
 
 fn millis(value: Option<f64>) -> String {
@@ -2645,5 +3036,12 @@ mod tests {
         assert_eq!(resolution(1920, 1080), "1920 × 1080");
         assert_eq!(resolution(0, 0), "–");
         assert_eq!(clock(Duration::from_secs(42 * 60 + 17)), "00:42:17");
+        assert_eq!(file_size(0), "0 bytes");
+        assert_eq!(file_size(1), "1 byte");
+        assert_eq!(file_size(999), "999 bytes");
+        assert_eq!(file_size(1000), "1.0 kB");
+        assert_eq!(file_size(2_437_000), "2.4 MB");
+        assert_eq!(file_size(999_990_000), "1.0 GB");
+        assert_eq!(file_size(5_000_000_000), "5.0 GB");
     }
 }

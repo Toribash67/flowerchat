@@ -3,9 +3,12 @@
 //! The views only read this, so a model filled in by hand renders exactly
 //! like a live one. The snapshot tests rely on that.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use flowerchat_client::session::{ConnectionState, Event, PeerStats, Sharing, WatchStats};
+use flowerchat_client::session::{
+    ConnectionState, Event, FileId, FileInfo, PeerStats, Sharing, WatchStats,
+};
 use flowerchat_protocol::{PeerId, RoomInfo};
 
 /// Louder than this counts as speaking.
@@ -50,6 +53,8 @@ pub struct RoomModel {
     pub timeline: Vec<Entry>,
     /// The screen we are watching, if any.
     pub watching: Option<Watching>,
+    /// The files being fetched to where they stay.
+    kept: Vec<(PeerId, FileId)>,
 }
 
 /// Someone's shared screen, open on ours.
@@ -78,8 +83,13 @@ pub struct Me {
     pub deafened: bool,
     /// Microphone level from 0 (silent) to 1 (full scale).
     pub mic_level: f32,
+    /// Whether the microphone hears us speak. Whether anyone else does is
+    /// up to push-to-talk, which the model does not know of.
+    pub speaking: bool,
     pub sending_kbps: Option<f64>,
     pub share: OwnShare,
+    /// When the microphone was last loud enough to count as speaking.
+    last_loud: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,10 +146,70 @@ pub struct Entry {
 pub enum EntryKind {
     /// Something that happened in the room.
     Event(String),
-    Message {
-        from: String,
-        text: String,
-    },
+    /// What someone wrote. The text is Markdown, as [`RoomModel::say`]
+    /// prepares it.
+    Message { from: String, text: String },
+    /// A file someone shares with the room.
+    File { from: String, file: SharedFile },
+}
+
+/// A file in the timeline: one of ours, or one to fetch from whoever
+/// shares it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SharedFile {
+    /// Who shares it, or `None` if we do.
+    pub owner: Option<PeerId>,
+    pub id: FileId,
+    pub name: String,
+    /// In bytes.
+    pub size: u64,
+    pub state: FileState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FileState {
+    /// Offered, and not asked for.
+    Offered,
+    /// On its way to us, with this many bytes here.
+    Fetching { received: u64 },
+    /// On this machine. `kept` says whether it is somewhere it stays: our
+    /// own files and what was downloaded are, and a picture that was
+    /// fetched only to be shown is not.
+    Here { path: PathBuf, kept: bool },
+    /// It could not be fetched, and this is why.
+    Failed(String),
+    /// Whoever shared it left before we had it.
+    Gone,
+}
+
+/// The endings of the files that are shown as pictures.
+const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// Whether a file of this name is a picture that the chat can show.
+pub fn is_picture(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ending| ending.to_str())
+        .is_some_and(|ending| {
+            PICTURES
+                .iter()
+                .any(|known| ending.eq_ignore_ascii_case(known))
+        })
+}
+
+impl SharedFile {
+    /// Whether the file is a picture, going by its name.
+    pub fn is_picture(&self) -> bool {
+        is_picture(&self.name)
+    }
+
+    /// Where the file is on this machine, if it is.
+    pub fn path(&self) -> Option<&Path> {
+        match &self.state {
+            FileState::Here { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 impl RoomModel {
@@ -153,12 +223,15 @@ impl RoomModel {
                 muted: false,
                 deafened: false,
                 mic_level: 0.0,
+                speaking: false,
                 sending_kbps: None,
                 share: OwnShare::NotSharing,
+                last_loud: None,
             },
             peers: Vec::new(),
             timeline: Vec::new(),
             watching: None,
+            kept: Vec::new(),
         }
     }
 
@@ -248,6 +321,12 @@ impl RoomModel {
                     let peer = self.peers.remove(index);
                     self.log(clock, format!("{} left", peer.name));
                 }
+                // What they shared and we do not have went with them.
+                for file in self.files_mut().filter(|file| file.owner == Some(id)) {
+                    if !matches!(file.state, FileState::Here { .. }) {
+                        file.state = FileState::Gone;
+                    }
+                }
                 if self.watching.as_ref().is_some_and(|w| w.id == id) {
                     self.watching = None;
                 }
@@ -289,7 +368,12 @@ impl RoomModel {
                     peer.last_loud = Some(now);
                 }
             }
-            Event::MicLevel { db } => self.me.mic_level = meter_level(db),
+            Event::MicLevel { db } => {
+                self.me.mic_level = meter_level(db);
+                if db > SPEAKING_ABOVE_DB {
+                    self.me.last_loud = Some(now);
+                }
+            }
             Event::PeerStats { id, stats } => {
                 if stats.sending_kbps.is_some() {
                     self.me.sending_kbps = stats.sending_kbps;
@@ -305,6 +389,43 @@ impl RoomModel {
                     .find(|peer| peer.id == from)
                     .map_or_else(|| format!("peer {from}"), |peer| peer.name.clone());
                 self.say(clock, from, text);
+            }
+            Event::FileShared { file, path } => {
+                let from = self.me.name.clone();
+                let state = FileState::Here { path, kept: true };
+                self.share(clock, from, None, file, state);
+            }
+            Event::FileNotShared { path, reason } => {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                self.log(clock, format!("{name} could not be shared: {reason}"));
+            }
+            Event::FileOffered { from, file } => {
+                let name = self
+                    .peer(from)
+                    .map_or_else(|| format!("peer {from}"), |peer| peer.name.clone());
+                self.share(clock, name, Some(from), file, FileState::Offered);
+            }
+            Event::FileProgress { from, id, received } => {
+                if let Some(file) = self.file_mut(Some(from), id) {
+                    file.state = FileState::Fetching { received };
+                }
+            }
+            Event::FileReceived { from, id, path } => {
+                // What went to the folder for downloads stays there.
+                let kept = self.kept.contains(&(from, id));
+                if let Some(file) = self.file_mut(Some(from), id) {
+                    file.state = FileState::Here { path, kept };
+                }
+            }
+            Event::FileFailed { from, id, reason } => {
+                if let Some(file) = self.file_mut(Some(from), id)
+                    && file.state != FileState::Gone
+                {
+                    file.state = FileState::Failed(reason);
+                }
             }
             Event::ClickDelay(_) => {}
             Event::OwnShare(Some(sharing)) => {
@@ -378,19 +499,89 @@ impl RoomModel {
     /// Updates everything that changes with time alone.
     pub fn tick(&mut self, now: Instant, joined_at: Instant) {
         self.in_room = now.saturating_duration_since(joined_at);
+        let recently = |loud: Option<Instant>| {
+            loud.is_some_and(|at| now.saturating_duration_since(at) < SPEAKING_HOLD)
+        };
+        self.me.speaking = recently(self.me.last_loud) && !self.me.muted;
         for peer in &mut self.peers {
-            let recently_loud = peer
-                .last_loud
-                .is_some_and(|at| now.saturating_duration_since(at) < SPEAKING_HOLD);
-            peer.speaking = recently_loud && !peer.muted && peer.connected();
+            peer.speaking = recently(peer.last_loud) && !peer.muted && peer.connected();
         }
     }
 
+    /// Adds what someone wrote to the timeline, as they wrote it.
     pub fn say(&mut self, clock: &str, from: String, text: String) {
+        let text = crate::markdown::prepare(&text);
         self.timeline.push(Entry {
             time: clock.to_owned(),
             kind: EntryKind::Message { from, text },
         });
+    }
+
+    fn share(
+        &mut self,
+        clock: &str,
+        from: String,
+        owner: Option<PeerId>,
+        file: FileInfo,
+        state: FileState,
+    ) {
+        let file = SharedFile {
+            owner,
+            id: file.id,
+            name: file.name,
+            size: file.size,
+            state,
+        };
+        self.timeline.push(Entry {
+            time: clock.to_owned(),
+            kind: EntryKind::File { from, file },
+        });
+    }
+
+    /// The files in the timeline.
+    pub fn files(&self) -> impl Iterator<Item = &SharedFile> {
+        self.timeline.iter().filter_map(|entry| match &entry.kind {
+            EntryKind::File { file, .. } => Some(file),
+            _ => None,
+        })
+    }
+
+    fn files_mut(&mut self) -> impl Iterator<Item = &mut SharedFile> {
+        self.timeline
+            .iter_mut()
+            .filter_map(|entry| match &mut entry.kind {
+                EntryKind::File { file, .. } => Some(file),
+                _ => None,
+            })
+    }
+
+    pub fn file(&self, owner: Option<PeerId>, id: FileId) -> Option<&SharedFile> {
+        self.files()
+            .find(|file| file.owner == owner && file.id == id)
+    }
+
+    fn file_mut(&mut self, owner: Option<PeerId>, id: FileId) -> Option<&mut SharedFile> {
+        self.files_mut()
+            .find(|file| file.owner == owner && file.id == id)
+    }
+
+    /// Notes that a file is being fetched. The caller tells the session.
+    /// `keep` says that it goes where it stays, and not just where a
+    /// picture is put to be shown.
+    pub fn fetching(&mut self, from: PeerId, id: FileId, keep: bool) {
+        if keep {
+            self.kept.push((from, id));
+        }
+        if let Some(file) = self.file_mut(Some(from), id) {
+            file.state = FileState::Fetching { received: 0 };
+        }
+    }
+
+    /// Notes that a file we had is now kept at `path`.
+    pub fn keep(&mut self, owner: Option<PeerId>, id: FileId, path: PathBuf) {
+        if let Some(file) = self.file_mut(owner, id) {
+            file.state = FileState::Here { path, kept: true };
+        }
     }
 
     /// Records something that happened in the room.
@@ -444,7 +635,7 @@ mod tests {
             .iter()
             .filter_map(|entry| match &entry.kind {
                 EntryKind::Event(text) => Some(text.as_str()),
-                EntryKind::Message { .. } => None,
+                EntryKind::Message { .. } | EntryKind::File { .. } => None,
             })
             .collect()
     }
@@ -458,6 +649,23 @@ mod tests {
         assert!(room.peers[0].speaking);
         room.tick(start + Duration::from_millis(500), start);
         assert!(!room.peers[0].speaking);
+    }
+
+    #[test]
+    fn our_own_speaking_lights_up_unless_muted() {
+        let mut room = room();
+        let start = Instant::now();
+        room.apply(Event::MicLevel { db: -20.0 }, start, "21:00");
+        room.tick(start + Duration::from_millis(100), start);
+        assert!(room.me.speaking);
+        room.tick(start + Duration::from_millis(500), start);
+        assert!(!room.me.speaking);
+
+        room.me.muted = true;
+        let later = start + Duration::from_secs(1);
+        room.apply(Event::MicLevel { db: -20.0 }, later, "21:00");
+        room.tick(later, start);
+        assert!(!room.me.speaking);
     }
 
     #[test]
@@ -561,6 +769,147 @@ mod tests {
             ]
         );
         assert_eq!(room.me.share, OwnShare::NotSharing);
+    }
+
+    fn file(id: FileId, name: &str) -> FileInfo {
+        FileInfo {
+            id,
+            name: name.into(),
+            size: 1000,
+        }
+    }
+
+    #[test]
+    fn a_file_goes_from_offered_to_here() {
+        let mut room = room();
+        let now = Instant::now();
+        let offered = |name| Event::FileOffered {
+            from: 2,
+            file: file(1, name),
+        };
+        room.apply(offered("notes.txt"), now, "21:08");
+        let state = |room: &RoomModel| room.file(Some(2), 1).unwrap().state.clone();
+        assert_eq!(state(&room), FileState::Offered);
+        assert!(matches!(
+            &room.timeline.last().unwrap().kind,
+            EntryKind::File { from, file } if from == "alex" && !file.is_picture()
+        ));
+
+        room.fetching(2, 1, true);
+        assert_eq!(state(&room), FileState::Fetching { received: 0 });
+        let progress = Event::FileProgress {
+            from: 2,
+            id: 1,
+            received: 400,
+        };
+        room.apply(progress, now, "21:08");
+        assert_eq!(state(&room), FileState::Fetching { received: 400 });
+        let path = PathBuf::from("downloads/notes.txt");
+        let received = Event::FileReceived {
+            from: 2,
+            id: 1,
+            path: path.clone(),
+        };
+        room.apply(received, now, "21:08");
+        assert_eq!(state(&room), FileState::Here { path, kept: true });
+    }
+
+    #[test]
+    fn a_picture_fetched_to_be_shown_is_not_kept_until_it_is_saved() {
+        let mut room = room();
+        let now = Instant::now();
+        let offered = Event::FileOffered {
+            from: 2,
+            file: file(1, "Holiday.JPG"),
+        };
+        room.apply(offered, now, "21:08");
+        assert!(room.file(Some(2), 1).unwrap().is_picture());
+        room.fetching(2, 1, false);
+        let received = Event::FileReceived {
+            from: 2,
+            id: 1,
+            path: "cache/Holiday.JPG".into(),
+        };
+        room.apply(received, now, "21:08");
+        let cached = FileState::Here {
+            path: "cache/Holiday.JPG".into(),
+            kept: false,
+        };
+        assert_eq!(room.file(Some(2), 1).unwrap().state, cached);
+        room.keep(Some(2), 1, "downloads/Holiday.JPG".into());
+        let path = room.file(Some(2), 1).unwrap().path().unwrap();
+        assert_eq!(path, Path::new("downloads/Holiday.JPG"));
+    }
+
+    #[test]
+    fn what_someone_shared_goes_with_them_unless_it_is_here() {
+        let mut room = room();
+        let now = Instant::now();
+        for (id, name) in [(1, "here.txt"), (2, "coming.txt"), (3, "offered.txt")] {
+            let offered = Event::FileOffered {
+                from: 2,
+                file: file(id, name),
+            };
+            room.apply(offered, now, "21:08");
+        }
+        let received = Event::FileReceived {
+            from: 2,
+            id: 1,
+            path: "here.txt".into(),
+        };
+        room.apply(received, now, "21:08");
+        room.fetching(2, 2, true);
+        room.apply(Event::PeerLeft { id: 2 }, now, "21:09");
+        // The session reports the fetch as failed, after the fact.
+        let failed = Event::FileFailed {
+            from: 2,
+            id: 2,
+            reason: "they left before it was all here".into(),
+        };
+        room.apply(failed, now, "21:09");
+        let states: Vec<_> = room.files().map(|file| file.state.clone()).collect();
+        assert!(matches!(states[0], FileState::Here { .. }));
+        assert_eq!(states[1..], [FileState::Gone, FileState::Gone]);
+    }
+
+    #[test]
+    fn our_own_files_are_in_the_timeline_too() {
+        let mut room = room();
+        let now = Instant::now();
+        let shared = Event::FileShared {
+            file: file(1, "plan.png"),
+            path: "pictures/plan.png".into(),
+        };
+        room.apply(shared, now, "21:08");
+        let ours = room.file(None, 1).unwrap();
+        assert_eq!(ours.path(), Some(Path::new("pictures/plan.png")));
+        assert!(matches!(
+            &room.timeline.last().unwrap().kind,
+            EntryKind::File { from, .. } if from == "robin"
+        ));
+        let failed = Event::FileNotShared {
+            path: "pictures/a folder".into(),
+            reason: "it is not a file".into(),
+        };
+        room.apply(failed, now, "21:08");
+        assert_eq!(
+            events(&room).last().unwrap(),
+            &"a folder could not be shared: it is not a file"
+        );
+    }
+
+    #[test]
+    fn what_is_written_is_kept_as_chat_reads() {
+        let mut room = room();
+        room.say(
+            "21:03",
+            "robin".into(),
+            "see https://example.org\nbye".into(),
+        );
+        let EntryKind::Message { text, .. } = &room.timeline.last().unwrap().kind else {
+            panic!("a message was added");
+        };
+        assert_eq!(text, "see <https://example.org>\\\nbye");
     }
 
     #[test]

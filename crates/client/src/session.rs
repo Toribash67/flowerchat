@@ -4,6 +4,7 @@
 //! [`Event`]s describe. Everything else (signaling, calls, audio) stays
 //! inside.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -14,6 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 pub use crate::audio::AudioSettings;
 use crate::call::{Call, CallConfig, CallEvent};
 pub use crate::call::{ConnectionState, PeerStats, Route};
+pub use crate::files::{FileId, FileInfo};
 use crate::ice::IceConfig;
 use crate::signaling;
 pub use crate::video::{
@@ -71,6 +73,15 @@ pub enum Command {
         volume: f64,
     },
     SendChat(String),
+    /// Offers the file at this path to everyone in the room. It is sent
+    /// to whoever fetches it, from where it is.
+    OfferFile(PathBuf),
+    /// Fetches a file a peer has offered, and writes it to `to`.
+    FetchFile {
+        from: PeerId,
+        id: FileId,
+        to: PathBuf,
+    },
     /// Starts sharing a screen with whoever in the room asks to watch.
     StartShare {
         source: ShareSource,
@@ -133,6 +144,39 @@ pub enum Event {
     Chat {
         from: PeerId,
         text: String,
+    },
+    /// We offered the file at `path` to the room.
+    FileShared {
+        file: FileInfo,
+        path: PathBuf,
+    },
+    /// The file at `path` could not be offered.
+    FileNotShared {
+        path: PathBuf,
+        reason: String,
+    },
+    /// A peer offers a file.
+    FileOffered {
+        from: PeerId,
+        file: FileInfo,
+    },
+    /// How many bytes of a file being fetched have arrived.
+    FileProgress {
+        from: PeerId,
+        id: FileId,
+        received: u64,
+    },
+    /// A fetched file is all here, at `path`.
+    FileReceived {
+        from: PeerId,
+        id: FileId,
+        path: PathBuf,
+    },
+    /// A file could not be fetched, or not all of it.
+    FileFailed {
+        from: PeerId,
+        id: FileId,
+        reason: String,
     },
     /// A measurement click arrived this many nanoseconds after it was sent.
     ClickDelay(u64),
@@ -268,6 +312,16 @@ pub async fn run(
                     }
                     CallEvent::Watching { id, stats } => Event::Watching { id, stats },
                     CallEvent::StreamLevel { id, db } => Event::StreamLevel { id, db },
+                    CallEvent::FileOffered { from, file } => Event::FileOffered { from, file },
+                    CallEvent::FileProgress { from, id, received } => {
+                        Event::FileProgress { from, id, received }
+                    }
+                    CallEvent::FileReceived { from, id, path } => {
+                        Event::FileReceived { from, id, path }
+                    }
+                    CallEvent::FileFailed { from, id, reason } => {
+                        Event::FileFailed { from, id, reason }
+                    }
                 };
                 let _ = events.send(event);
             }
@@ -291,6 +345,19 @@ pub async fn run(
                     call.set_stream_volume(id, volume);
                 }
                 Some(Command::SendChat(text)) => call.send_chat(&text),
+                Some(Command::OfferFile(path)) => {
+                    let event = match call.offer_file(&path) {
+                        Ok(file) => Event::FileShared { file, path },
+                        Err(err) => Event::FileNotShared { path, reason: format!("{err:#}") },
+                    };
+                    let _ = events.send(event);
+                }
+                Some(Command::FetchFile { from, id, to }) => {
+                    if let Err(err) = call.fetch_file(from, id, &to) {
+                        let reason = format!("{err:#}");
+                        let _ = events.send(Event::FileFailed { from, id, reason });
+                    }
+                }
                 Some(Command::StartShare { source, settings }) => {
                     if let Err(err) = call.start_share(&source, settings) {
                         let _ = events.send(Event::ShareFailed(format!("{err:#}")));

@@ -154,15 +154,40 @@ cargo run -p flowerchat-app
 
 Enter a name and the server's address, with an invite if the server asks
 for one, and click a room in the list on the left; a click on another room
-goes there from the one you are in. The window shows
-who is in the room with each connection's route, delay, loss, jitter and
-bitrate, a volume slider per person, and a chat whose timeline also records
-what happens in the room. Below 900 px wide the columns collapse into one.
+goes there from the one you are in. Under the room you are in, the list
+shows who is there: a ring around whoever speaks, a struck-out microphone
+on whoever is muted, and a Watch button on whoever shares a screen. A
+right-click on someone shows the connection's status, route, delay, loss,
+jitter and bitrate, and a volume slider for them. The middle of the window
+is the chat, whose timeline also records what happens in the room. The
+columns at the sides get wider or narrower by dragging their edges, and
+the widths are remembered. Below 900 px wide the columns collapse into
+one, where the list of people shows those figures without a click.
 
-The audio panel is on the join screen, where a meter shows that the
-microphone works, and under the list of people once in a room (behind the
-Audio button in a narrow window). Everything on it takes effect at once,
-also in the middle of a call:
+A message is written as Markdown: `**bold**`, `*italic*`, `~~struck~~`,
+`` `code` ``, lists, quotes, headings, and code on lines of its own between
+lines of three backticks, which gets a button that copies it. Enter sends,
+and Shift with Enter starts a new line. A web address becomes a link
+without anything around it, and a click on it opens the browser; a link
+that leads to anything but a web page or a mail address opens nothing.
+Pictures a message points at are shown as links, not fetched.
+
+Files are shared with the paperclip beside the message field, or by
+dropping them on the window. They go from one computer to the other and
+never by way of the server: the chat tells the room the name and size,
+and the bytes are sent to whoever asks for them. A picture up to 25 MB is
+asked for at once and shown in the chat, where a click opens it and Save
+puts it in the Downloads folder; any other file waits for its Download
+button and goes there too. Since nothing is stored anywhere else, a file
+can be fetched only while the one who shared it is in the room and the
+file is still where it was, and someone who joins later does not see what
+was shared before. The web page does not fetch files; it says that one
+was shared.
+
+The audio panel is on the right, on the join screen, where a meter shows
+that the microphone works, and in a room (behind the Audio button beside a
+shared screen or in a narrow window). Everything on it takes effect at
+once, also in the middle of a call:
 
 - the microphone and the speakers, with a button that plays a test sound;
 - echo cancellation, noise suppression and automatic volume, each on its own;

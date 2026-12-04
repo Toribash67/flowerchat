@@ -78,7 +78,6 @@ pub const TITLE: f32 = 18.0;
 
 /// Height of buttons and text fields.
 pub const CONTROL_HEIGHT: f32 = 28.0;
-pub const ROW_HEIGHT: f32 = 34.0;
 pub const RADIUS: u8 = 4;
 
 /// Below this window width the columns collapse into one.
@@ -86,6 +85,7 @@ pub const NARROW_BELOW: f32 = 900.0;
 
 const INTER: &[u8] = include_bytes!("../assets/InterVariable.ttf");
 const SEMIBOLD: &str = "semibold";
+const ICONS: &str = "icons";
 
 fn semibold_family() -> FontFamily {
     FontFamily::Name(SEMIBOLD.into())
@@ -94,6 +94,13 @@ fn semibold_family() -> FontFamily {
 /// The heavier weight of the interface font, for text built by hand.
 pub fn semibold() -> FontFamily {
     semibold_family()
+}
+
+/// The icons alone. The interface font has letters of its own at some of
+/// the places where the icon font has icons, and comes first elsewhere:
+/// an icon that shows as a stray letter is to be drawn in this.
+pub fn icons() -> FontFamily {
+    FontFamily::Name(ICONS.into())
 }
 
 /// Body text in the heavier weight.
@@ -162,6 +169,7 @@ fn install_fonts(ctx: &egui::Context) {
         semibold_family(),
         vec!["inter-semibold".into(), "phosphor".into()],
     );
+    fonts.families.insert(icons(), vec!["phosphor".into()]);
     ctx.set_fonts(fonts);
 }
 

@@ -305,6 +305,16 @@ async fn main() -> Result<()> {
                     Event::WatchFailed { id, reason } => {
                         println!("cannot watch peer {id}: {reason}");
                     }
+                    Event::FileOffered { from, file } => {
+                        let name = names.get(&from).map(String::as_str).unwrap_or("?");
+                        println!("{name} shares {} ({} bytes)", file.name, file.size);
+                    }
+                    // Nothing here shares or fetches a file.
+                    Event::FileShared { .. }
+                    | Event::FileNotShared { .. }
+                    | Event::FileProgress { .. }
+                    | Event::FileReceived { .. }
+                    | Event::FileFailed { .. } => {}
                 }
             }
             _ = tokio::signal::ctrl_c(), if !leaving => {

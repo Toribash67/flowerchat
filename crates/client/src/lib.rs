@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod call;
+pub mod files;
 pub mod ice;
 pub mod latency;
 pub mod session;

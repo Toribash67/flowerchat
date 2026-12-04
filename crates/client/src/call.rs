@@ -53,6 +53,7 @@ use crate::audio::{
     AudioSettings, LEVEL_INTERVAL_NS, MAX_JITTER_MS, RAW_AUDIO, SPEAKERS, capture_bin, level_db,
     unique_probe_name,
 };
+use crate::files::{FileId, FileInfo, Files};
 use crate::ice::IceConfig;
 use crate::latency::{ClickDetector, write_clicks};
 use crate::sound::{STEREO, SoundSource, StreamSound};
@@ -199,6 +200,29 @@ pub enum CallEvent {
         id: PeerId,
         db: f32,
     },
+    /// A peer shares a file, for us to fetch if we want it.
+    FileOffered {
+        from: PeerId,
+        file: FileInfo,
+    },
+    /// How many bytes of a file we are fetching have arrived.
+    FileProgress {
+        from: PeerId,
+        id: FileId,
+        received: u64,
+    },
+    /// A file we fetched is all here, at `path`.
+    FileReceived {
+        from: PeerId,
+        id: FileId,
+        path: std::path::PathBuf,
+    },
+    /// A file we were fetching will not arrive.
+    FileFailed {
+        from: PeerId,
+        id: FileId,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +283,8 @@ pub struct Call {
     audio: Mutex<AudioSettings>,
     test_tone: bool,
     ice: IceConfig,
+    /// The files we share with the room and fetch from it.
+    files: Arc<Files>,
     events: UnboundedSender<CallEvent>,
     peers: Mutex<HashMap<PeerId, Arc<Peer>>>,
     /// Shared with the control channels, which announce it when they open.
@@ -315,6 +341,8 @@ struct Peer {
     send: Mutex<Option<SendBranch>>,
     recv: Mutex<Option<RecvBranch>>,
     control: Mutex<Option<gst_webrtc::WebRTCDataChannel>>,
+    /// The channel that files travel on, in either direction.
+    file_channel: Mutex<Option<gst_webrtc::WebRTCDataChannel>>,
     /// Playback gain for this peer, 1.0 being unchanged.
     volume: Mutex<f64>,
     /// Counters from the previous stats report, for rates.
@@ -546,6 +574,7 @@ impl Call {
             test_tone,
             ice,
             pipeline,
+            files: Arc::new(Files::new(events.clone())),
             events,
             peers: Mutex::new(HashMap::new()),
             muted: Arc::new(AtomicBool::new(false)),
@@ -734,6 +763,26 @@ impl Call {
     /// Sends a chat message to everyone we are connected to.
     pub fn send_chat(&self, text: &str) {
         self.broadcast(&json!({ "chat": text }));
+    }
+
+    /// Tells everyone we are connected to that the file at `path` is
+    /// theirs to fetch. It is read only when someone does, so it has to
+    /// stay where it is.
+    pub fn offer_file(&self, path: &std::path::Path) -> Result<FileInfo> {
+        let file = self.files.offer(path)?;
+        self.broadcast(&json!({ "file": file.to_json() }));
+        Ok(file)
+    }
+
+    /// Asks `from` for a file it has offered, to be written to `to`.
+    pub fn fetch_file(&self, from: PeerId, id: FileId, to: &std::path::Path) -> Result<()> {
+        let peers = self.peers.lock().unwrap();
+        let Some(peer) = peers.get(&from) else {
+            bail!("whoever shared it has left");
+        };
+        self.files.expect(from, id, to)?;
+        send_to(peer, &json!({ "fetch": id }));
+        Ok(())
     }
 
     /// Starts sharing `source` with whoever asks to watch.
@@ -1024,6 +1073,7 @@ impl Call {
             send: Mutex::new(None),
             recv: Mutex::new(None),
             control: Mutex::new(None),
+            file_channel: Mutex::new(None),
             volume: Mutex::new(1.0),
             counters: Mutex::default(),
             video_send: Mutex::default(),
@@ -1182,6 +1232,7 @@ impl Call {
         let Some(peer) = self.peers.lock().unwrap().remove(&id) else {
             return;
         };
+        self.files.peer_left(id);
         let was_watching = peer.gate.swap(GATE_CLOSED, Ordering::SeqCst) != GATE_CLOSED;
         let pipeline = self.pipeline.clone();
         let mixer = self.mixer.clone();
@@ -1488,20 +1539,33 @@ impl Call {
         Ok(())
     }
 
-    /// Opens the per-peer data channel. Both sides create it with the same
-    /// id, so it needs no negotiation of its own.
+    /// Opens the per-peer data channels: one for what we tell each other,
+    /// and one for the files we pass. Both sides create them with the same
+    /// ids, so they need no negotiation of their own. A peer from before
+    /// files has no second channel, and what is sent on it there is lost;
+    /// such a peer never asks for a file either.
     fn open_control_channel(&self, peer: &Peer) -> Result<()> {
-        let options = gst::Structure::builder("options")
-            .field("negotiated", true)
-            .field("id", 0i32)
-            .build();
-        let channel = peer
-            .webrtc
-            .emit_by_name::<Option<gst_webrtc::WebRTCDataChannel>>(
-                "create-data-channel",
-                &[&"control", &options],
-            )
-            .ok_or_else(|| anyhow!("webrtcbin could not create the control channel"))?;
+        let open = |label: &str, id: i32| {
+            let options = gst::Structure::builder("options")
+                .field("negotiated", true)
+                .field("id", id)
+                .build();
+            peer.webrtc
+                .emit_by_name::<Option<gst_webrtc::WebRTCDataChannel>>(
+                    "create-data-channel",
+                    &[&label, &options],
+                )
+                .ok_or_else(|| anyhow!("webrtcbin could not create the {label} channel"))
+        };
+        let channel = open("control", 0)?;
+        let file_channel = open("files", 1)?;
+        let files = self.files.clone();
+        let from = peer.id;
+        file_channel.connect_on_message_data(move |_, piece| {
+            if let Some(piece) = piece {
+                files.on_piece(from, piece);
+            }
+        });
 
         let muted = self.muted.clone();
         let announced = self.announced.clone();
@@ -1515,7 +1579,9 @@ impl Call {
         let events = self.events.clone();
         let id = peer.id;
         let shared_codec = peer.shared_codec.clone();
-        channel.connect_on_message_string(move |_, message| {
+        let files = self.files.clone();
+        let pieces = file_channel.clone();
+        channel.connect_on_message_string(move |control, message| {
             let Some(msg) = message.and_then(|text| serde_json::from_str::<Value>(text).ok())
             else {
                 return;
@@ -1537,7 +1603,21 @@ impl Call {
                 }
                 let _ = events.send(CallEvent::PeerSharing { id, sharing });
             }
+            if let Some(file) = msg.get("file") {
+                files.on_offer(id, file);
+            }
+            if let Some(wanted) = msg["fetch"].as_u64() {
+                let control = control.clone();
+                files.serve(id, wanted, pieces.clone(), move || {
+                    let gone = json!({ "gone": wanted }).to_string();
+                    let _ = control.send_string_full(Some(&gone));
+                });
+            }
+            if let Some(gone) = msg["gone"].as_u64() {
+                files.on_gone(id, gone);
+            }
         });
+        *peer.file_channel.lock().unwrap() = Some(file_channel);
         *peer.control.lock().unwrap() = Some(channel);
         Ok(())
     }

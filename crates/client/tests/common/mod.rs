@@ -2,11 +2,13 @@
 //! note down what they see.
 #![allow(dead_code)]
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flowerchat_client::session::{
-    self, AudioSettings, Command, Event, FrameSink, SessionConfig, Sharing, VideoFrame, WatchStats,
+    self, AudioSettings, Command, Event, FileInfo, FrameSink, SessionConfig, Sharing, VideoFrame,
+    WatchStats,
 };
 use flowerchat_protocol::PeerId;
 use flowerchat_server::{Config, app};
@@ -46,6 +48,13 @@ pub struct Seen {
     /// How watching goes, as last reported.
     pub watching: Option<WatchStats>,
     pub problems: Vec<String>,
+    /// The files a peer has offered, and those we have.
+    pub offered: Vec<FileInfo>,
+    pub shared: Vec<FileInfo>,
+    /// How many bytes had arrived of what is fetched, report by report.
+    pub progress: Vec<u64>,
+    /// Where the files fetched have ended up.
+    pub received: Vec<PathBuf>,
 }
 
 pub struct Client {
@@ -153,6 +162,12 @@ pub fn join(url: &str, name: &str, loss: f64, software_video: bool) -> Client {
                 Event::Watching { stats, .. } => seen.watching = Some(stats),
                 Event::ShareFailed(reason) => seen.problems.push(reason),
                 Event::WatchFailed { reason, .. } => seen.problems.push(reason),
+                Event::FileOffered { file, .. } => seen.offered.push(file),
+                Event::FileShared { file, .. } => seen.shared.push(file),
+                Event::FileNotShared { reason, .. } => seen.problems.push(reason),
+                Event::FileProgress { received, .. } => seen.progress.push(received),
+                Event::FileReceived { path, .. } => seen.received.push(path),
+                Event::FileFailed { reason, .. } => seen.problems.push(reason),
                 _ => {}
             }
         }

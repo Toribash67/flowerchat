@@ -7,7 +7,10 @@ use std::time::Duration;
 use egui::Vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use flowerchat_app::model::{Directory, Entry, EntryKind, OwnShare, PeerRow, RoomModel, Watching};
+use flowerchat_app::model::{
+    Directory, Entry, EntryKind, FileState, OwnShare, PeerRow, RoomModel, SharedFile, Watching,
+};
+use flowerchat_app::pictures::Thumbs;
 use flowerchat_app::screen::{Choice, Choices};
 use flowerchat_app::settings::{DeviceChoice, SendMode};
 use flowerchat_app::talk::GlobalKey;
@@ -171,6 +174,9 @@ static ROOMS_FROM_OUTSIDE: LazyLock<Directory> = LazyLock::new(|| {
     ])
 });
 
+/// A chat without pictures in it.
+static NO_PICTURES: LazyLock<Thumbs> = LazyLock::new(Thumbs::default);
+
 /// An ordinary machine, not in a room.
 fn lobby_env(devices: &AudioDevices) -> Env<'_> {
     Env {
@@ -188,6 +194,7 @@ fn env(devices: &AudioDevices) -> Env<'_> {
         transmitting: true,
         picture: None,
         codecs: &CODECS,
+        thumbs: &NO_PICTURES,
     }
 }
 
@@ -395,6 +402,202 @@ fn room_narrow_chat() {
     });
 }
 
+/// A right-click on someone in the list of rooms shows how the connection
+/// to them is doing, and how loud they are played.
+#[test]
+fn room_wide_asking_about_someone() {
+    let room = room();
+    let mut state = form();
+    let devices = devices();
+    let _turn = turn();
+    let mut harness = Harness::builder()
+        .with_size(WIDE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+        });
+    harness.run();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "jo")
+        .click_secondary();
+    harness.run();
+    harness.snapshot_options("room_wide_asking_about_someone", &options());
+}
+
+/// A picture someone took: sky, hills and a sun.
+fn fake_photo() -> egui::ColorImage {
+    let (width, height) = (480, 320);
+    let mut image =
+        egui::ColorImage::filled([width, height], egui::Color32::from_rgb(96, 156, 214));
+    for y in 0..height {
+        for x in 0..width {
+            let hill = 230.0 + 30.0 * (x as f32 / 70.0).sin();
+            let sun = (x as f32 - 380.0).hypot(y as f32 - 70.0) < 32.0;
+            if y as f32 > hill {
+                image.pixels[y * width + x] = egui::Color32::from_rgb(58, 122, 72);
+            } else if sun {
+                image.pixels[y * width + x] = egui::Color32::from_rgb(250, 214, 96);
+            }
+        }
+    }
+    image
+}
+
+/// The chat with what can be written in it.
+#[test]
+fn room_wide_with_formatting() {
+    let mut room = room();
+    room.timeline.truncate(3);
+    room.say(
+        "21:00",
+        "sam".into(),
+        concat!(
+            "**Bold**, *italic*, ~~struck~~ and `inline code`, with a link to ",
+            "https://example.org/guide_(draft) and [one with a name](https://example.org).\n",
+            "A second line, then a list and a quote:\n\n",
+            "1. one\n2. two\n   - and under it\n\n",
+            "> someone said this\n",
+        )
+        .into(),
+    );
+    room.say(
+        "21:01",
+        "robin".into(),
+        concat!(
+            "## This is what fails\n",
+            "```rust\n",
+            "fn main() {\n",
+            "    println!(\"hello, room\");\n",
+            "}\n",
+            "```\n",
+            "and `cargo run` says so",
+        )
+        .into(),
+    );
+    let mut state = form();
+    let devices = devices();
+    snapshot("room_wide_with_formatting", WIDE, |ui| {
+        views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+    });
+}
+
+/// The chat with a file in every state a file can be in.
+#[test]
+fn room_wide_with_files() {
+    let mut room = room();
+    room.timeline.truncate(1);
+    let file = |from: &str, owner, id, name: &str, size, state| Entry {
+        time: "21:02".into(),
+        kind: EntryKind::File {
+            from: from.into(),
+            file: SharedFile {
+                owner,
+                id,
+                name: name.into(),
+                size,
+                state,
+            },
+        },
+    };
+    let here = |path: &str, kept| FileState::Here {
+        path: path.into(),
+        kept,
+    };
+    room.timeline.extend([
+        file(
+            "alex",
+            Some(2),
+            1,
+            "hills.jpg",
+            2_437_000,
+            here("shown/hills.jpg", false),
+        ),
+        file(
+            "sam",
+            Some(3),
+            1,
+            "meeting notes.pdf",
+            381_000,
+            FileState::Offered,
+        ),
+        file(
+            "jo",
+            Some(5),
+            1,
+            "recording of the whole evening with a long name.flac",
+            1_250_000_000,
+            FileState::Fetching {
+                received: 410_000_000,
+            },
+        ),
+        file(
+            "robin",
+            None,
+            1,
+            "plan.zip",
+            48_200,
+            here("mine/plan.zip", true),
+        ),
+        file(
+            "kim",
+            Some(4),
+            1,
+            "save.dat",
+            900,
+            FileState::Failed("it is no longer where it was shared from".into()),
+        ),
+    ]);
+    let mut state = form();
+    let devices = devices();
+    let mut thumbs = None;
+    snapshot("room_wide_with_files", WIDE, |ui| {
+        let thumbs = thumbs.get_or_insert_with(|| {
+            let photo = ui
+                .ctx()
+                .load_texture("photo", fake_photo(), egui::TextureOptions::LINEAR);
+            let mut thumbs = Thumbs::default();
+            thumbs.insert("shown/hills.jpg", photo);
+            thumbs
+        });
+        let env = Env {
+            thumbs,
+            ..env(&devices)
+        };
+        views::draw(ui, Screen::Room(&room), &env, &mut state);
+    });
+}
+
+/// The edge of the column with the rooms is dragged to the right, and the
+/// edge of the audio settings to the left. Both get wider, and the chat
+/// between them makes do with what is left.
+#[test]
+fn room_wide_with_its_columns_dragged_wider() {
+    let room = room();
+    let mut state = form();
+    let devices = devices();
+    let _turn = turn();
+    let mut harness = Harness::builder()
+        .with_size(WIDE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+        });
+    harness.run();
+    for (from, to) in [(240.0, 320.0), (992.0, 900.0)] {
+        harness.hover_at(egui::pos2(from, 300.0));
+        harness.run();
+        harness.drag_at(egui::pos2(from, 300.0));
+        harness.run();
+        harness.hover_at(egui::pos2(to, 300.0));
+        harness.run();
+        harness.drop_at(egui::pos2(to, 300.0));
+        harness.run();
+    }
+    harness.snapshot_options("room_wide_with_its_columns_dragged_wider", &options());
+}
+
 /// What a machine with two screens and a few programs open has to share.
 fn share_choices() -> Choices {
     let choice = |id, title: &str, detail: &str| Choice {
@@ -469,6 +672,7 @@ fn room_wide_push_to_talk() {
         transmitting: false,
         picture: None,
         codecs: &CODECS,
+        thumbs: &NO_PICTURES,
     };
     snapshot("room_wide_push_to_talk", WIDE, |ui| {
         views::draw(ui, Screen::Room(&room), &env, &mut state);
@@ -492,6 +696,7 @@ fn room_narrow_audio() {
         transmitting: false,
         picture: None,
         codecs: &CODECS,
+        thumbs: &NO_PICTURES,
     };
     snapshot("room_narrow_audio", NARROW, |ui| {
         views::draw(ui, Screen::Room(&room), &env, &mut state);
@@ -677,4 +882,72 @@ fn room_wide_in_a_light_palette() {
     snapshot("room_wide_in_a_light_palette", WIDE, |ui| {
         views::draw(ui, Screen::Room(&room), &env, &mut state);
     });
+}
+
+/// Enter sends what was written, and Shift with Enter starts a new line in
+/// it. The buttons of the chat ask for what they say.
+#[test]
+fn the_chat_sends_attaches_and_fetches() {
+    use egui::accesskit::Role;
+    use std::cell::RefCell;
+    use views::Action;
+
+    let mut room = room();
+    room.timeline.truncate(1);
+    room.timeline.push(Entry {
+        time: "21:02".into(),
+        kind: EntryKind::File {
+            from: "sam".into(),
+            file: SharedFile {
+                owner: Some(3),
+                id: 7,
+                name: "meeting notes.pdf".into(),
+                size: 381_000,
+                state: FileState::Offered,
+            },
+        },
+    });
+    let state = RefCell::new(form());
+    let asked: RefCell<Vec<Action>> = RefCell::default();
+    let devices = devices();
+    {
+        let _turn = turn();
+        let mut harness = Harness::builder()
+            .with_size(WIDE)
+            .with_pixels_per_point(1.0)
+            .build_ui(|ui| {
+                let mut state = state.borrow_mut();
+                let actions = views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+                asked.borrow_mut().extend(actions);
+            });
+        harness.run();
+        let field = || Role::MultilineTextInput;
+        harness.get_by_role(field()).focus();
+        harness.run();
+        harness.get_by_role(field()).type_text("one");
+        harness.run();
+        harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Enter);
+        harness.run();
+        harness.get_by_role(field()).type_text("**two**");
+        harness.run();
+        assert!(asked.borrow().is_empty(), "nothing is sent yet");
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(*asked.borrow(), [Action::SendChat("one\n**two**".into())]);
+        assert_eq!(state.borrow().chat_draft, "");
+
+        // An empty message is not one.
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+        assert_eq!(asked.borrow().len(), 1);
+
+        harness.get_by_label("Attach files").click();
+        harness.run();
+        harness.get_by_label("Download meeting notes.pdf").click();
+        harness.run();
+        assert_eq!(
+            asked.borrow()[1..],
+            [Action::AttachFiles, Action::FetchFile { from: 3, id: 7 }]
+        );
+    }
 }

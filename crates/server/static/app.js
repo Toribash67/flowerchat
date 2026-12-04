@@ -814,6 +814,10 @@ function onControl(peer, data) {
     if (!sharing && peer.sharing) log(`${peer.name} stopped sharing`);
     peer.sharing = sharing;
   }
+  if (msg.file && typeof msg.file === 'object' && typeof msg.file.name === 'string') {
+    // Files go between apps. Here it is only said that there is one.
+    log(`${peer.name} shared ${msg.file.name.slice(0, 120)}, which the app can fetch`);
+  }
   // "watch" asks for our screen, which a browser does not share.
   render();
 }
