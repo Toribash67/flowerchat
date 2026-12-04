@@ -79,12 +79,18 @@ An invite is a secret like a password, and as safe as the way it was sent.
 
 The page is flowerchat for those who have not installed it, or are not at
 their own computer: voice and chat with whoever is in a room, app or
-browser, a volume per person with the same figures for each connection as
-the app, mute and deafen, and the choice of microphone and speakers with
-the browser's echo cancellation, noise suppression and automatic volume.
-Screens are not shared or watched there; it says who shares one, and links
-to the app. Below 900 px wide it goes to one column with tabs, like the app,
-and it follows the system in choosing a light or a dark palette.
+browser, with messages drawn as Markdown and files passed straight between
+people as in the app, a volume per person with the same figures for each
+connection as the app, mute and deafen, and the choice of microphone and
+speakers with the browser's echo cancellation, noise suppression and
+automatic volume. Screens are not shared or watched there; it says who
+shares one, and links to the app. A file is shared with the paperclip, by
+dropping it on the page, or by pasting a picture where messages are written.
+One that is fetched is held by the browser until it is saved, and is gone
+when the room is left; the page reads Markdown by rules of its own, which
+agree with the app's on what a chat uses. Below 900 px wide it goes to one
+column with tabs, like the app, and it follows the system in choosing a
+light or a dark palette.
 
 Before joining, it also offers the installers of the latest release on
 GitHub, with the one for the visitor's system first. `/download/windows`
@@ -181,8 +187,7 @@ puts it in the Downloads folder; any other file waits for its Download
 button and goes there too. Since nothing is stored anywhere else, a file
 can be fetched only while the one who shared it is in the room and the
 file is still where it was, and someone who joins later does not see what
-was shared before. The web page does not fetch files; it says that one
-was shared.
+was shared before.
 
 The audio panel is on the right, on the join screen, where a meter shows
 that the microphone works, and in a room (behind the Audio button beside a

@@ -110,7 +110,7 @@ button.danger { color: var(--danger); }
 button.danger:hover { background: var(--danger); border-color: var(--danger); color: #ffffff; }
 button svg, .button svg { width: 16px; height: 16px; flex: none; }
 
-input[type="text"], input[type="password"], select {
+input[type="text"], input[type="password"], select, textarea {
   width: 100%;
   min-height: 30px;
   padding: .3rem .55rem;
@@ -335,9 +335,90 @@ table.compare tr:last-child td { border-bottom: none; }
 .timeline .message { margin-top: .5rem; }
 .timeline .message .from { font-weight: 650; }
 .timeline .message .time { margin-left: .4rem; color: var(--muted); font-size: .85em; }
-.timeline .message .text { white-space: pre-wrap; }
-.composer { display: flex; gap: .5rem; }
-.composer input { flex: 1; min-width: 0; }
+.composer { display: flex; align-items: flex-end; gap: .5rem; }
+.composer textarea { flex: 1; min-width: 0; max-height: 9.5rem; resize: none; line-height: 1.45; }
+.composer button.icon { padding: .3rem; width: 30px; }
+
+/* A message, drawn from its Markdown. */
+.text { display: flex; flex-direction: column; gap: .3rem; }
+.text p { white-space: pre-wrap; }
+.text .md-heading { font-weight: 650; }
+.text .h1 { font-size: 1.3em; }
+.text .h2 { font-size: 1.15em; }
+.text ul, .text ol { margin: 0; padding-left: 1.6em; }
+.text li > * + * { margin-top: .2rem; }
+.text li::marker { color: var(--muted); }
+.text blockquote {
+  margin: 0;
+  padding-left: .7rem;
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+}
+.text hr { width: 100%; margin: .2rem 0; border: none; border-top: 1px solid var(--border); }
+.text code {
+  font: .92em/1.4 ui-monospace, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace;
+}
+.text :not(pre) > code { padding: .05em .3em; border-radius: 3px; background: var(--field); }
+.text .code {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--field);
+}
+.text .code pre { margin: 0; padding: .5rem .65rem; overflow-x: auto; overflow-wrap: normal; }
+.text .code .copy {
+  position: absolute;
+  top: .3rem;
+  right: .3rem;
+  min-height: 0;
+  padding: .1rem .45rem;
+  font-size: .85em;
+  opacity: 0;
+}
+.text .code:hover .copy, .text .code .copy:focus-visible { opacity: 1; }
+@media (hover: none) { .text .code .copy { opacity: 1; } }
+
+/* A file: its picture, if it is one that is here, over a card. */
+.file { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; margin-top: .15rem; }
+.file .picture { display: block; max-width: 100%; line-height: 0; }
+.file .picture img { max-width: 100%; max-height: 300px; border-radius: 5px; }
+.file-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .6rem;
+  width: 100%;
+  max-width: 380px;
+  padding: .45rem .6rem;
+  border-radius: 5px;
+  background: var(--panel);
+}
+.side .file-card { background: var(--background); }
+.file .about { flex: 1; min-width: 0; }
+.file .name { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file .detail { color: var(--muted); font-size: .9em; }
+.file .detail.warn { color: var(--warn); }
+.file progress { flex-basis: 100%; height: 5px; accent-color: var(--accent); }
+
+/* While files are held over the page. */
+.drop-hint { display: none; }
+.room.dropping .drop-hint {
+  display: flex;
+  position: fixed;
+  inset: .75rem;
+  z-index: 10;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--background) 85%, transparent);
+  font-size: 1.1rem;
+  font-weight: 650;
+  pointer-events: none;
+}
 
 .tabs { display: none; }
 .narrow-only { display: none; }

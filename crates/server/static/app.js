@@ -1,10 +1,12 @@
-// flowerchat in the browser: voice and text chat with the people in a room,
-// whether they use the app or a browser. Screens are not shared or watched
-// here; the page says who shares one, and where to get the app for it.
+// flowerchat in the browser: voice, text chat and files with the people in
+// a room, whether they use the app or a browser. Screens are not shared or
+// watched here; the page says who shares one, and where to get the app for
+// it.
 //
 // It speaks the same protocol as the app (see the README): the server only
 // introduces peers, and each pair of peers has one RTCPeerConnection with
-// the voice and a data channel named "control" for mute state and chat.
+// the voice, a data channel named "control" for mute state, chat and word
+// of files, and one named "files" for the files themselves.
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -626,6 +628,7 @@ function leave(reason) {
   }
   call.joined = false;
   call.muted = false;
+  forgetFiles();
   closeMic();
   $('room-view').hidden = true;
   $('lobby').hidden = false;
@@ -660,6 +663,8 @@ function addPeer(id, name) {
     stats: {},
     previous: null,
     voiceMid: null,
+    /** The files this peer has told us of, by their numbers. */
+    offers: new Map(),
   };
   call.peers.set(id, peer);
 
@@ -674,6 +679,10 @@ function addPeer(id, name) {
   peer.control = pc.createDataChannel('control', { negotiated: true, id: 0 });
   peer.control.onopen = () => sendTo(peer, { muted: call.muted });
   peer.control.onmessage = (event) => onControl(peer, event.data);
+  // A peer from before files has no such channel, and never asks for one.
+  peer.files = pc.createDataChannel('files', { negotiated: true, id: 1 });
+  peer.files.binaryType = 'arraybuffer';
+  peer.files.onmessage = (event) => onPiece(peer, event.data);
 
   pc.onnegotiationneeded = async () => {
     // The answering side waits for the first offer.
@@ -814,10 +823,9 @@ function onControl(peer, data) {
     if (!sharing && peer.sharing) log(`${peer.name} stopped sharing`);
     peer.sharing = sharing;
   }
-  if (msg.file && typeof msg.file === 'object' && typeof msg.file.name === 'string') {
-    // Files go between apps. Here it is only said that there is one.
-    log(`${peer.name} shared ${msg.file.name.slice(0, 120)}, which the app can fetch`);
-  }
+  if ('file' in msg) onOffer(peer, msg.file);
+  if (Number.isSafeInteger(msg.fetch)) onFetch(peer, msg.fetch);
+  if (Number.isSafeInteger(msg.gone)) onGone(peer, msg.gone);
   // "watch" asks for our screen, which a browser does not share.
   render();
 }
@@ -840,6 +848,7 @@ function removePeer(id) {
   const peer = call.peers.get(id);
   if (!peer) return;
   if (peer.level) peer.level.stop();
+  filesLeftWith(peer);
   peer.pc.close();
   peer.audio.srcObject = null;
   peer.row.remove();
@@ -922,7 +931,8 @@ function log(text) {
   append(entry);
 }
 
-function say(from, text, mine = false) {
+/** Puts what `from` wrote or shared, as `body`, in the timeline. */
+function post(from, mine, body) {
   const entry = document.createElement('div');
   entry.className = mine ? 'message mine' : 'message';
   const head = document.createElement('div');
@@ -933,9 +943,6 @@ function say(from, text, mine = false) {
   time.className = 'time';
   time.textContent = clock();
   head.append(who, time);
-  const body = document.createElement('div');
-  body.className = 'text';
-  body.append(...linked(text));
   entry.append(head, body);
   append(entry);
   if (!mine && (!chatShown() || document.hidden)) {
@@ -944,27 +951,16 @@ function say(from, text, mine = false) {
   }
 }
 
+function say(from, text, mine = false) {
+  const body = document.createElement('div');
+  body.className = 'text';
+  body.append(markdown(text));
+  post(from, mine, body);
+}
+
 /** Whether the chat can be seen: always in a wide window, on its tab otherwise. */
 function chatShown() {
   return $('room-view').dataset.tab === 'chat' || window.matchMedia('(min-width: 900px)').matches;
-}
-
-/** Text with its web addresses made into links. */
-function linked(text) {
-  const parts = [];
-  let last = 0;
-  for (const match of text.matchAll(/\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]}'"]/g)) {
-    if (match.index > last) parts.push(document.createTextNode(text.slice(last, match.index)));
-    const link = document.createElement('a');
-    link.href = match[0];
-    link.textContent = match[0];
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    parts.push(link);
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) parts.push(document.createTextNode(text.slice(last)));
-  return parts;
 }
 
 function renderUnread() {
@@ -987,10 +983,683 @@ $('composer').addEventListener('submit', (event) => {
   say(call.myName, text, true);
   if (sent === 0) log(call.peers.size ? 'Nobody is connected yet, so nobody got that' : 'Nobody else is here to read that');
   $('message').value = '';
+  fitMessage();
+});
+
+/** The field is as tall as what is written in it, up to a point. */
+function fitMessage() {
+  const field = $('message');
+  field.style.height = 'auto';
+  field.style.height = `${field.scrollHeight + 2}px`;
+}
+$('message').addEventListener('input', fitMessage);
+
+// Enter sends, and Shift with Enter starts a new line, as in the app.
+$('message').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  $('composer').requestSubmit();
 });
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && chatShown()) clearUnread();
+});
+
+// ---------------------------------------------------------------------------
+// Messages as Markdown. A message is somebody else's to write, so it is
+// never made into HTML as text: every piece of it becomes an element or
+// the text of one. Nothing a message points at is fetched, and its links
+// lead to a web page or a mail address, or nowhere.
+
+function el(tag, className) {
+  const made = document.createElement(tag);
+  if (className) made.className = className;
+  return made;
+}
+
+/** Whether a click may lead to `url`. */
+function mayOpen(url) {
+  return /^(?:https?:\/\/|mailto:)/i.test(url);
+}
+
+function anchor(url) {
+  const link = el('a');
+  link.href = url;
+  link.title = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+
+/** The web address `text` begins with, without what only ends a sentence. */
+function bareUrl(text) {
+  const match = /^https?:\/\/[^\s<>"]+/i.exec(text);
+  if (!match) return null;
+  let url = match[0];
+  const count = (mark) => url.split(mark).length - 1;
+  for (;;) {
+    const last = url[url.length - 1];
+    if (/[.,;:!?'"*_~\]}]/.test(last) || (last === ')' && count(')') > count('('))) url = url.slice(0, -1);
+    else break;
+  }
+  return /^https?:\/\/[^/]/i.test(url) ? url : null;
+}
+
+const PUNCTUATION = /[!-/:-@[-`{-~]/;
+const NAMED_LINK = /^!?\[((?:[^[\]\\]|\\.)*)\]\(\s*<?([^\s<>()]*(?:\([^\s<>()]*\)[^\s<>()]*)*)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/;
+const POINTED_LINK = /^<((?:https?:\/\/|mailto:)[^\s<>]+)>/i;
+const CODE = /^(`+)(?!`)([\s\S]*?[^`])\1(?!`)/;
+
+/** Puts the text of a paragraph into `into`, with its looks and links. */
+function inline(text, into, inLink = false) {
+  let plain = '';
+  let at = 0;
+  const flush = () => {
+    if (plain) into.append(plain);
+    plain = '';
+  };
+  const wrap = (tag, inner, marks) => {
+    flush();
+    const made = el(tag);
+    inline(inner, made, inLink);
+    into.append(made);
+    at += inner.length + 2 * marks;
+  };
+  const word = (char) => /[\p{L}\p{N}]/u.test(char || '');
+  const tight = (inner) => inner && !/^\s|\s$/.test(inner);
+
+  while (at < text.length) {
+    const char = text[at];
+    const next = text[at + 1] || '';
+    const before = at ? text[at - 1] : '';
+    const rest = text.slice(at);
+    let match;
+
+    if (char === '\\' && PUNCTUATION.test(next)) {
+      plain += next;
+      at += 2;
+      continue;
+    }
+    if (char === '`' && (match = CODE.exec(rest))) {
+      flush();
+      const code = el('code');
+      let inner = match[2];
+      if (inner.length > 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim()) inner = inner.slice(1, -1);
+      code.textContent = inner;
+      into.append(code);
+      at += match[0].length;
+      continue;
+    }
+    if (!inLink) {
+      // A picture is not fetched from wherever a message says: it is a
+      // link to there.
+      if ((char === '[' || (char === '!' && next === '[')) && (match = NAMED_LINK.exec(rest)) && mayOpen(match[2])) {
+        flush();
+        const link = anchor(match[2]);
+        inline(match[1] || match[2], link, true);
+        into.append(link);
+        at += match[0].length;
+        continue;
+      }
+      const url = char === '<' ? (POINTED_LINK.exec(rest) || [])[1] : /h/i.test(char) && !word(before) ? bareUrl(rest) : null;
+      if (url) {
+        flush();
+        const link = anchor(url);
+        link.textContent = url;
+        into.append(link);
+        at += url.length + (char === '<' ? 2 : 0);
+        continue;
+      }
+    }
+    if ((char === '*' || char === '_') && next === char) {
+      let end = text.indexOf(char + char, at + 2);
+      // Of three in a row, the last two close.
+      while (end !== -1 && text[end + 2] === char) end++;
+      const inner = end === -1 ? '' : text.slice(at + 2, end);
+      const apart = char === '*' || (!word(before) && !word(text[end + 2]));
+      if (tight(inner) && apart) {
+        wrap('strong', inner, 2);
+        continue;
+      }
+    }
+    if (char === '~' && next === '~') {
+      const end = text.indexOf('~~', at + 2);
+      const inner = end === -1 ? '' : text.slice(at + 2, end);
+      if (tight(inner)) {
+        wrap('s', inner, 2);
+        continue;
+      }
+    }
+    if (char === '*' || char === '_') {
+      // The next one that stands alone closes: two together belong to
+      // what is bold inside.
+      let end = at + 1;
+      for (;;) {
+        end = text.indexOf(char, end);
+        if (end === -1 || text[end + 1] !== char) break;
+        const close = text.indexOf(char + char, end + 2);
+        if (close === -1) {
+          end = -1;
+          break;
+        }
+        end = close + 2;
+      }
+      const inner = end === -1 ? '' : text.slice(at + 1, end);
+      const apart = char === '*' || (!word(before) && !word(text[end + 1]));
+      if (tight(inner) && apart) {
+        wrap('em', inner, 1);
+        continue;
+      }
+    }
+    plain += char;
+    at++;
+  }
+  flush();
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+const QUOTE = /^ {0,3}>[ \t]?(.*)$/;
+const ITEM = /^( {0,3})([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+/** How deep quotes and lists go before the rest is shown as written. */
+const DEEPEST = 6;
+
+function opensFence(line) {
+  const match = FENCE.exec(line);
+  return match && !(match[1][0] === '`' && match[2].includes('`')) ? match : null;
+}
+
+function leading(line) {
+  return line.length - line.trimStart().length;
+}
+
+/** Code on lines of its own, as it was written, with a button that copies it. */
+function codeBlock(code) {
+  const block = el('div', 'code');
+  const pre = el('pre');
+  const inner = el('code');
+  inner.textContent = code;
+  pre.append(inner);
+  const copy = el('button', 'copy');
+  copy.type = 'button';
+  copy.textContent = 'Copy';
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      copy.textContent = 'Copied';
+    } catch {
+      copy.textContent = 'Not copied';
+    }
+    setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+  });
+  block.append(pre, copy);
+  return block;
+}
+
+/** Puts the blocks that `lines` make up into `into`. */
+function blocks(lines, into, depth = 0) {
+  let at = 0;
+  const blank = (line) => !line.trim();
+  const starts = (line) => opensFence(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line);
+  while (at < lines.length) {
+    const line = lines[at];
+    let match;
+    if (blank(line)) {
+      at++;
+    } else if (depth < DEEPEST && (match = opensFence(line))) {
+      const close = new RegExp(`^ {0,3}${match[1][0]}{${match[1].length},}[ \\t]*$`);
+      const code = [];
+      at++;
+      while (at < lines.length && !close.test(lines[at])) code.push(lines[at++]);
+      at++;
+      into.append(codeBlock(code.join('\n')));
+    } else if (depth < DEEPEST && (match = HEADING.exec(line))) {
+      const heading = el('div', `md-heading h${Math.min(match[1].length, 3)}`);
+      heading.setAttribute('role', 'heading');
+      heading.setAttribute('aria-level', match[1].length);
+      inline(match[2], heading);
+      into.append(heading);
+      at++;
+    } else if (depth < DEEPEST && RULE.test(line)) {
+      into.append(el('hr'));
+      at++;
+    } else if (depth < DEEPEST && QUOTE.test(line)) {
+      const quoted = [];
+      while (at < lines.length && (match = QUOTE.exec(lines[at]))) {
+        quoted.push(match[1]);
+        at++;
+      }
+      const quote = el('blockquote');
+      blocks(quoted, quote, depth + 1);
+      into.append(quote);
+    } else if (depth < DEEPEST && (match = ITEM.exec(line))) {
+      const numbered = /\d/.test(match[2]);
+      const list = el(numbered ? 'ol' : 'ul');
+      if (numbered) list.start = parseInt(match[2], 10);
+      while (at < lines.length && (match = ITEM.exec(lines[at])) && /\d/.test(match[2]) === numbered) {
+        // What is set in as far as the item's text belongs to the item.
+        const indent = match[1].length + match[2].length + 1;
+        const item = [match[3]];
+        at++;
+        while (at < lines.length) {
+          let ahead = at;
+          while (ahead < lines.length && blank(lines[ahead])) ahead++;
+          if (ahead === lines.length || leading(lines[ahead]) < indent) break;
+          for (; at <= ahead; at++) item.push(lines[at].slice(indent));
+        }
+        const entry = el('li');
+        blocks(item, entry, depth + 1);
+        list.append(entry);
+        let ahead = at;
+        while (ahead < lines.length && blank(lines[ahead])) ahead++;
+        if (ahead < lines.length && ITEM.test(lines[ahead])) at = ahead;
+      }
+      into.append(list);
+    } else {
+      const paragraph = el('p');
+      let first = true;
+      do {
+        if (!first) paragraph.append(el('br'));
+        first = false;
+        inline(lines[at].trim(), paragraph);
+        at++;
+      } while (at < lines.length && !blank(lines[at]) && (depth >= DEEPEST || !starts(lines[at])));
+      into.append(paragraph);
+    }
+  }
+}
+
+/** A message, drawn. */
+function markdown(text) {
+  const drawn = document.createDocumentFragment();
+  blocks(text.replace(/\r\n?/g, '\n').split('\n'), drawn);
+  return drawn;
+}
+
+// ---------------------------------------------------------------------------
+// Files. They go from one computer to the other and never by way of the
+// server, as in the app: the control channel says a file's name and size,
+// whoever wants it asks for it there, and its bytes come in pieces on the
+// "files" channel, each piece headed by the number of the file.
+
+/** The number of the file, in front of every piece: 8 bytes, big end first. */
+const PIECE_HEADER = 8;
+/** Bytes of a file in one message, which with the header makes 16 KiB. */
+const PIECE = 16 * 1024 - PIECE_HEADER;
+/** How much may wait in a channel before the sender pauses. */
+const WAITING_AT_MOST = 1024 * 1024;
+/** The largest picture that is fetched without being asked for. */
+const SHOWN_UNASKED_AT_MOST = 25 * 1024 * 1024;
+/** Pieces are put together into one this large while a file arrives. */
+const GATHERED = 8 * 1024 * 1024;
+const MAX_FILE_NAME = 120;
+/** The most files one person may have on offer, so that nobody fills the page. */
+const MAX_OFFERS = 500;
+/** What is shown as a picture, going by its name, and what it is opened as. */
+const PICTURES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+
+const files = {
+  nextId: 1,
+  /** What we share, by its number. */
+  offered: new Map(),
+  /** The addresses made for files that are here, to let go of on leaving. */
+  urls: new Set(),
+};
+
+/**
+ * A name for a file from someone else that every system accepts: no
+ * folders, no characters with a meaning of their own, none of the names
+ * Windows keeps for devices. The app's rule.
+ */
+function safeName(name) {
+  const last = String(name).split(/[/\\]/).pop();
+  const cleaned = [...last]
+    .filter((char) => !/\p{Cc}/u.test(char))
+    .map((char) => ('<>:"|?*'.includes(char) ? '_' : char))
+    .slice(0, MAX_FILE_NAME)
+    .join('')
+    .trim()
+    .replace(/[. ]+$/, '');
+  if (!cleaned || /^\.+$/.test(cleaned)) return 'file';
+  return /^(?:con|prn|aux|nul|com\d|lpt\d)$/i.test(cleaned.split('.')[0]) ? `_${cleaned}` : cleaned;
+}
+
+/** The type a file is handed to the browser as: a picture's, or none that it acts on. */
+function typeOf(name) {
+  const ending = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  return PICTURES[ending] || 'application/octet-stream';
+}
+
+function isPicture(name) {
+  return typeOf(name).startsWith('image/');
+}
+
+function fileSize(bytes) {
+  if (bytes < 1000) return `${bytes} B`;
+  const units = ['kB', 'MB', 'GB', 'TB'];
+  let size = bytes;
+  let unit = -1;
+  do {
+    size /= 1000;
+    unit++;
+  } while (size >= 1000 && unit < units.length - 1);
+  return `${size.toFixed(1)} ${units[unit]}`;
+}
+
+function addressOf(blob) {
+  const url = URL.createObjectURL(blob);
+  files.urls.add(url);
+  return url;
+}
+
+/** Puts a file in the timeline, and returns what is known of it. */
+function showFile(from, info, peer) {
+  const body = el('div', 'file');
+  const picture = el('a', 'picture');
+  picture.target = '_blank';
+  picture.hidden = true;
+  const card = el('div', 'file-card');
+  const about = el('div', 'about');
+  const name = el('div', 'name');
+  name.textContent = info.name;
+  name.title = info.name;
+  const detail = el('div', 'detail');
+  about.append(name, detail);
+  const action = el('span', 'action');
+  const meter = el('progress');
+  meter.hidden = true;
+  card.append(about, action, meter);
+  body.append(picture, card);
+  const offer = {
+    ...info,
+    peer,
+    state: peer ? 'offered' : 'ours',
+    received: 0,
+    parts: [],
+    waiting: [],
+    waitingBytes: 0,
+    url: null,
+    save: false,
+    problem: null,
+    drawn: 0,
+    cells: { picture, detail, action, meter },
+  };
+  post(from, !peer, body);
+  drawFile(offer);
+  return offer;
+}
+
+/** Shows how far a file has come, and what can be done with it. */
+function drawFile(offer) {
+  const { picture, detail, action, meter } = offer.cells;
+  const size = fileSize(offer.size);
+  const button = (label, onClick) => {
+    const made = el('button');
+    made.type = 'button';
+    made.textContent = label;
+    made.setAttribute('aria-label', `${label} ${offer.name}`);
+    made.addEventListener('click', onClick);
+    return made;
+  };
+  detail.classList.toggle('warn', offer.state === 'failed');
+  meter.hidden = offer.state !== 'fetching';
+  action.replaceChildren();
+  switch (offer.state) {
+    case 'ours':
+      detail.textContent = `${size} · shared from this browser`;
+      break;
+    case 'offered':
+      detail.textContent = size;
+      action.append(button('Download', () => fetchFile(offer, true)));
+      break;
+    case 'fetching':
+      detail.textContent = `${fileSize(offer.received)} of ${size}`;
+      meter.max = Math.max(1, offer.size);
+      meter.value = offer.received;
+      break;
+    case 'here': {
+      detail.textContent = size;
+      const save = el('a', 'button');
+      save.href = offer.url;
+      save.download = offer.name;
+      save.textContent = 'Save';
+      save.setAttribute('aria-label', `Save ${offer.name}`);
+      action.append(save);
+      break;
+    }
+    case 'failed':
+      detail.textContent = `Could not be fetched: ${offer.problem}`;
+      action.append(button('Try again', () => fetchFile(offer, offer.save)));
+      break;
+    case 'gone':
+      detail.textContent = `${size} · ${offer.problem}`;
+      break;
+  }
+  if (offer.url && isPicture(offer.name) && picture.hidden) {
+    const image = el('img');
+    image.alt = offer.name;
+    image.src = offer.url;
+    // What is no picture after all, whatever its name says, is not shown.
+    image.addEventListener('error', () => { picture.hidden = true; });
+    image.addEventListener('load', () => {
+      const timeline = $('timeline');
+      if (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < image.height + 80) {
+        timeline.scrollTop = timeline.scrollHeight;
+      }
+    });
+    picture.href = offer.url;
+    picture.title = `Open ${offer.name}`;
+    picture.replaceChildren(image);
+    picture.hidden = false;
+  }
+}
+
+/** Tells the room of files of ours, for whoever wants them to fetch. */
+function shareFiles(list) {
+  if (!call.joined) return;
+  for (const file of list) {
+    const info = { id: files.nextId++, name: safeName(file.name), size: file.size };
+    files.offered.set(info.id, file);
+    const sent = broadcast({ file: info });
+    const offer = showFile(call.myName, info, null);
+    if (isPicture(info.name)) {
+      offer.url = addressOf(new Blob([file], { type: typeOf(info.name) }));
+      drawFile(offer);
+    }
+    if (sent === 0) log(call.peers.size ? 'Nobody is connected yet, so nobody can fetch that' : 'Nobody else is here to fetch that');
+  }
+}
+
+/** A peer says it shares a file. */
+function onOffer(peer, value) {
+  const whole = (number) => Number.isSafeInteger(number) && number >= 0;
+  if (!value || typeof value !== 'object' || typeof value.name !== 'string') return;
+  if (!whole(value.id) || !whole(value.size)) return;
+  if (peer.offers.has(value.id) || peer.offers.size >= MAX_OFFERS) return;
+  const info = { id: value.id, name: safeName(value.name), size: value.size };
+  const offer = showFile(peer.name, info, peer);
+  peer.offers.set(info.id, offer);
+  if (isPicture(info.name) && info.size <= SHOWN_UNASKED_AT_MOST) fetchFile(offer, false);
+}
+
+/** Asks for a file that was offered. With `save`, it is saved when it is here. */
+function fetchFile(offer, save) {
+  if (offer.state !== 'offered' && offer.state !== 'failed') return;
+  offer.save = save;
+  offer.received = 0;
+  offer.parts = [];
+  offer.waiting = [];
+  offer.waitingBytes = 0;
+  offer.state = 'fetching';
+  if (offer.size === 0) {
+    // Nothing will come for it.
+    fileArrived(offer);
+  } else if (!sendTo(offer.peer, { fetch: offer.id })) {
+    fileFailed(offer, 'there is no connection to whoever shared it');
+  } else {
+    drawFile(offer);
+  }
+}
+
+/** A piece of a file arrived from a peer. */
+function onPiece(peer, data) {
+  if (!(data instanceof ArrayBuffer) || data.byteLength <= PIECE_HEADER) return;
+  const number = new DataView(data).getBigUint64(0);
+  if (number > BigInt(Number.MAX_SAFE_INTEGER)) return;
+  const offer = peer.offers.get(Number(number));
+  // Not asked for, or given up on.
+  if (!offer || offer.state !== 'fetching') return;
+  const bytes = new Uint8Array(data, PIECE_HEADER);
+  if (offer.received + bytes.length > offer.size) {
+    fileFailed(offer, 'more arrived than the file was said to hold');
+    return;
+  }
+  offer.waiting.push(bytes);
+  offer.waitingBytes += bytes.length;
+  offer.received += bytes.length;
+  if (offer.waitingBytes >= GATHERED) {
+    // One large piece, which the browser may keep out of memory.
+    offer.parts.push(new Blob(offer.waiting));
+    offer.waiting = [];
+    offer.waitingBytes = 0;
+  }
+  if (offer.received === offer.size) {
+    fileArrived(offer);
+  } else if (performance.now() - offer.drawn > 100) {
+    offer.drawn = performance.now();
+    drawFile(offer);
+  }
+}
+
+/** The whole file is here. */
+function fileArrived(offer) {
+  const blob = new Blob([...offer.parts, ...offer.waiting], { type: typeOf(offer.name) });
+  offer.parts = [];
+  offer.waiting = [];
+  offer.url = addressOf(blob);
+  offer.state = 'here';
+  drawFile(offer);
+  if (offer.save) offer.cells.action.querySelector('a').click();
+}
+
+function fileFailed(offer, problem) {
+  offer.parts = [];
+  offer.waiting = [];
+  offer.problem = problem;
+  offer.state = 'failed';
+  drawFile(offer);
+}
+
+/** The peer cannot send a file we asked for after all. */
+function onGone(peer, id) {
+  const offer = peer.offers.get(id);
+  if (offer && offer.state === 'fetching') fileFailed(offer, 'it is no longer where it was shared from');
+}
+
+/** A peer left: what it offered cannot be fetched any more. */
+function filesLeftWith(peer) {
+  for (const offer of peer.offers.values()) {
+    if (offer.state === 'here') continue;
+    offer.parts = [];
+    offer.waiting = [];
+    offer.problem = offer.state === 'fetching' ? 'they left before it was all here' : 'whoever shared it has left';
+    offer.state = 'gone';
+    drawFile(offer);
+  }
+  peer.offers.clear();
+}
+
+/** Lets go of every file, on leaving the room. */
+function forgetFiles() {
+  for (const url of files.urls) URL.revokeObjectURL(url);
+  files.urls.clear();
+  files.offered.clear();
+}
+
+/** A peer asks for a file of ours. Only what we offered is ever read. */
+function onFetch(peer, id) {
+  const file = files.offered.get(id);
+  const gone = () => sendTo(peer, { gone: id });
+  if (!file || peer.files.readyState !== 'open') {
+    gone();
+    return;
+  }
+  sendFile(peer.files, id, file).catch((err) => {
+    console.warn(`cannot send ${file.name} to ${peer.name}`, err);
+    gone();
+  });
+}
+
+/**
+ * Sends `file` down `channel`, piece by piece, at the pace the channel
+ * takes it. Stops without a word when the channel closes: then there is
+ * nobody to tell.
+ */
+async function sendFile(channel, id, file) {
+  const read = 64 * PIECE;
+  for (let at = 0; at < file.size; at += read) {
+    const bytes = new Uint8Array(await file.slice(at, at + read).arrayBuffer());
+    for (let from = 0; from < bytes.length; from += PIECE) {
+      if (channel.bufferedAmount > WAITING_AT_MOST) await drained(channel);
+      if (channel.readyState !== 'open') return;
+      const piece = new Uint8Array(PIECE_HEADER + Math.min(PIECE, bytes.length - from));
+      new DataView(piece.buffer).setBigUint64(0, BigInt(id));
+      piece.set(bytes.subarray(from, from + PIECE), PIECE_HEADER);
+      channel.send(piece);
+    }
+  }
+}
+
+/** Waits until most of what waits in `channel` has gone, or it has closed. */
+function drained(channel) {
+  return new Promise((resolve) => {
+    channel.bufferedAmountLowThreshold = WAITING_AT_MOST / 4;
+    const done = () => {
+      channel.removeEventListener('bufferedamountlow', done);
+      channel.removeEventListener('close', done);
+      resolve();
+    };
+    channel.addEventListener('bufferedamountlow', done);
+    channel.addEventListener('close', done);
+  });
+}
+
+$('attach').addEventListener('click', () => $('attachments').click());
+$('attachments').addEventListener('change', () => {
+  shareFiles([...$('attachments').files]);
+  $('attachments').value = '';
+});
+
+// A picture that was copied is shared by pasting it where messages are written.
+$('message').addEventListener('paste', (event) => {
+  const pasted = [...(event.clipboardData ? event.clipboardData.files : [])];
+  if (!pasted.length) return;
+  event.preventDefault();
+  shareFiles(pasted);
+});
+
+// Files dropped on the page are shared with the room; a folder is not a
+// file. Outside a room they are kept from replacing the page.
+const carriesFiles = (event) => event.dataTransfer && [...event.dataTransfer.types].includes('Files');
+window.addEventListener('dragover', (event) => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = call.joined ? 'copy' : 'none';
+  $('room-view').classList.toggle('dropping', call.joined);
+});
+window.addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) $('room-view').classList.remove('dropping');
+});
+window.addEventListener('drop', (event) => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  $('room-view').classList.remove('dropping');
+  const dropped = [...event.dataTransfer.items]
+    .filter((item) => item.kind === 'file' && !(item.webkitGetAsEntry && item.webkitGetAsEntry()?.isDirectory))
+    .map((item) => item.getAsFile())
+    .filter(Boolean);
+  shareFiles(dropped);
 });
 
 // Tabs, in a narrow window.
