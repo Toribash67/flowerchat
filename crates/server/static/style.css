@@ -129,7 +129,8 @@ input[type="range"] { accent-color: var(--accent); width: 100%; margin: 0; }
 label.check { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
 
 /* Three columns, as in the app: a side bar, the stage, and a column on the
-   right. Each scrolls on its own. */
+   right. Each scrolls on its own. In a room the chat is the middle one,
+   with the people and the audio panel to its right. */
 .layout {
   display: grid;
   grid-template-columns: var(--side) minmax(0, 1fr) var(--chat);
@@ -279,24 +280,29 @@ table.compare tr:last-child td { border-bottom: none; }
 .section-head { display: flex; align-items: baseline; gap: .6rem; }
 .section-head .muted { font-size: .9em; }
 
-/* The people in the room: a table that becomes a list in a narrow window. */
+/* The people in the room, each on a few lines: who they are and how they
+   are heard, then the figures of the connection, then their volume. */
 .people { display: flex; flex-direction: column; min-height: 0; }
-.peer-grid, .peer {
-  display: grid;
-  grid-template-columns: 18px minmax(64px, 1fr) 84px 60px 52px 50px 48px 72px 60px 130px;
-  column-gap: 6px;
+.peer {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: .2rem .6rem;
+  padding: .6rem 0;
+  border-bottom: 1px solid var(--hairline);
 }
-.peer-grid { padding: .25rem 0; color: var(--muted); font-size: .9em; }
-.peer { min-height: 40px; padding: .2rem 0; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
-.peer .name { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peer .name { flex: 1; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peer.away .name { font-weight: normal; color: var(--muted); }
 .peer .status.quiet { color: var(--muted); }
 .peer .status.warn { color: var(--warn); }
-.peer .vol { display: flex; align-items: center; gap: .5rem; }
+.peer .vol { display: flex; flex-basis: 100%; align-items: center; gap: .5rem; }
 .peer .vol output { width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-.peer .break { display: none; }
+.peer .break { display: block; flex-basis: 100%; height: 0; }
+.peer .detail { color: var(--muted); font-size: .9em; text-align: left; }
+.peer .detail:empty, .peer .detail.none { display: none; }
+.peer .col-loss::after { content: " loss"; }
+.peer .col-jitter::after { content: " jitter"; }
 .peer .screen.on { color: var(--ok); }
 .empty { padding: 1.5rem 0; color: var(--muted); }
 
@@ -314,7 +320,7 @@ table.compare tr:last-child td { border-bottom: none; }
 .dot.muted { border-color: var(--warn); border-style: dashed; }
 .dot.away { opacity: .5; }
 
-/* The audio panel, under the people in a wide window. */
+/* The audio panel, under the people. */
 .audio-panel { display: flex; flex-direction: column; gap: .75rem; }
 .room .audio-panel { margin-top: auto; padding-top: 1rem; border-top: 1px solid var(--hairline); }
 .audio-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem 1.5rem; }
@@ -322,6 +328,18 @@ table.compare tr:last-child td { border-bottom: none; }
 
 /* Chat, with the room's events in the same timeline. */
 .chat { gap: .75rem; }
+.room .chat { background: var(--background); border: none; }
+@media (min-width: 900px) {
+  .room.layout { grid-template-columns: var(--side) minmax(0, 1fr) 320px; }
+  .room .side.left, .room .chat, .room .stage { grid-row: 1; }
+  .room .chat { grid-column: 2; padding: 1rem 1.25rem; }
+  .room .stage {
+    grid-column: 3;
+    padding: 1rem;
+    background: var(--panel);
+    border-left: 1px solid var(--hairline);
+  }
+}
 .timeline {
   flex: 1;
   min-height: 0;
@@ -396,7 +414,6 @@ table.compare tr:last-child td { border-bottom: none; }
   border-radius: 5px;
   background: var(--panel);
 }
-.side .file-card { background: var(--background); }
 .file .about { flex: 1; min-width: 0; }
 .file .name { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file .detail { color: var(--muted); font-size: .9em; }
@@ -423,15 +440,12 @@ table.compare tr:last-child td { border-bottom: none; }
 .tabs { display: none; }
 .narrow-only { display: none; }
 
-/* Less room: the columns that matter least go first. */
+/* Less room: narrower columns at the sides. */
 @media (max-width: 1180px) {
   :root { --side: 216px; --chat: 270px; }
-  .peer-grid, .peer { grid-template-columns: 18px minmax(64px, 1fr) 84px 60px 52px 50px 60px 120px; }
-  .col-jitter, .col-recv { display: none; }
 }
-@media (max-width: 1060px) {
-  .peer-grid, .peer { grid-template-columns: 18px minmax(64px, 1fr) 84px 52px 110px; }
-  .col-route, .col-loss, .col-screen { display: none; }
+@media (min-width: 900px) and (max-width: 1180px) {
+  .room.layout { grid-template-columns: var(--side) minmax(0, 1fr) 280px; }
 }
 
 /* A narrow window: one column, with tabs for what does not fit. */
@@ -493,23 +507,4 @@ table.compare tr:last-child td { border-bottom: none; }
   .room .audio-panel { margin: 0; padding: 0; border: none; }
   /* The tabs say what each is. */
   .room .people .section-head, .room .audio-panel > h2, .room .chat > h2 { display: none; }
-
-  /* Each person on a few lines instead of a row of columns. */
-  .peer-grid { display: none; }
-  .peer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .2rem .6rem;
-    padding: .6rem 0;
-    border-bottom: 1px solid var(--hairline);
-  }
-  .peer .name { flex: 1; }
-  .peer .break { display: block; flex-basis: 100%; height: 0; }
-  .peer .detail { color: var(--muted); font-size: .9em; text-align: left; }
-  .peer .detail:empty, .peer .detail.none { display: none; }
-  .peer .col-loss::after { content: " loss"; }
-  .peer .col-jitter::after { content: " jitter"; }
-  .peer .col-jitter, .peer .col-recv, .peer .col-route, .peer .col-loss, .peer .col-screen { display: inline; }
-  .peer .vol { flex-basis: 100%; }
 }

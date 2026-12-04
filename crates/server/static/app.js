@@ -1790,7 +1790,6 @@ function render() {
   const connected = peers.filter((peer) => peer.state === 'connected').length;
   for (const peer of peers) renderPeer(peer, now);
   $('alone').hidden = peers.length > 0;
-  $('peer-grid').hidden = peers.length === 0;
   const people = peers.length + 1;
   const summary = peers.length
     ? `${people} in the room, ${connected} of ${peers.length} connected`

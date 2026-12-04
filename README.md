@@ -88,9 +88,10 @@ shares one, and links to the app. A file is shared with the paperclip, by
 dropping it on the page, or by pasting a picture where messages are written.
 One that is fetched is held by the browser until it is saved, and is gone
 when the room is left; the page reads Markdown by rules of its own, which
-agree with the app's on what a chat uses. Below 900 px wide it goes to one
-column with tabs, like the app, and it follows the system in choosing a
-light or a dark palette.
+agree with the app's on what a chat uses. The chat is the middle of the
+page, as in the app, with the people and the audio panel in a column to its
+right. Below 900 px wide it goes to one column with tabs, like the app, and
+it follows the system in choosing a light or a dark palette.
 
 Before joining, it also offers the installers of the latest release on
 GitHub, with the one for the visitor's system first. `/download/windows`
