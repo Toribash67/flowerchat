@@ -225,6 +225,21 @@ pub enum CallEvent {
     },
 }
 
+/// The peer whose connection `source` is part of, if it is part of one:
+/// the connections are the elements named after their peers.
+fn peer_within(source: &gst::Object) -> Option<PeerId> {
+    let mut at = Some(source.clone());
+    while let Some(object) = at {
+        if object.type_().name() == "GstWebRTCBin"
+            && let Some(id) = object.name().strip_prefix("peer-")
+        {
+            return id.parse().ok();
+        }
+        at = object.parent();
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionState {
     Connecting,
@@ -597,6 +612,24 @@ impl Call {
         match message.view() {
             gst::MessageView::Error(err) => {
                 let source = err.src().map(|s| s.path_string()).unwrap_or_default();
+                // What fails within the connection to one peer is that
+                // connection's end, not the call's: a browser that leaves
+                // drops its data channels at once, which the element that
+                // carries them reports as an error. The peer is taken away
+                // when the server says it has left.
+                if let Some(id) = err.src().and_then(peer_within) {
+                    warn!(
+                        peer = id,
+                        "the connection failed in {source}: {} ({})",
+                        err.error(),
+                        err.debug().unwrap_or_default()
+                    );
+                    if self.peers.lock().unwrap().contains_key(&id) {
+                        let state = ConnectionState::Failed;
+                        let _ = self.events.send(CallEvent::PeerState { id, state });
+                    }
+                    return Ok(());
+                }
                 bail!(
                     "audio pipeline failed in {source}: {} ({})",
                     err.error(),
