@@ -305,3 +305,40 @@ async fn the_page_and_its_parts_are_served() {
         assert!(!reply.bytes().await.unwrap().is_empty(), "{path} is empty");
     }
 }
+
+/// A cache in front of the server may keep the script and the style sheet
+/// for hours. The page asks for them by addresses that change with them.
+#[tokio::test]
+async fn the_page_asks_for_its_parts_by_version() {
+    let server = start_server(None).await;
+    let page = client()
+        .get(format!("{server}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let address = |start: &str| {
+        let from = page
+            .find(start)
+            .unwrap_or_else(|| panic!("{start} in the page"))
+            + 1;
+        let rest = &page[from..];
+        rest[..rest.find('"').unwrap()].to_owned()
+    };
+    let (style, script) = (address("\"/style.css?v="), address("\"/app.js?v="));
+    assert_eq!(style.len(), "/style.css?v=".len() + 16, "{style}");
+    assert_eq!(
+        style.split_once('=').unwrap().1,
+        script.split_once('=').unwrap().1
+    );
+    for path in [style, script] {
+        let reply = client()
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK, "{path}");
+    }
+}

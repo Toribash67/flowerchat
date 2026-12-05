@@ -70,7 +70,10 @@ pub fn app(config: Config) -> Router {
         invites: config.invites.map(Invites::new),
     }));
     Router::new()
-        .route("/", get(|| page("text/html; charset=utf-8", PAGE)))
+        .route(
+            "/",
+            get(|| page("text/html; charset=utf-8", &VERSIONED_PAGE)),
+        )
         .route("/style.css", get(|| page("text/css; charset=utf-8", STYLE)))
         .route(
             "/app.js",
@@ -85,11 +88,29 @@ pub fn app(config: Config) -> Router {
         .with_state(state)
 }
 
-const PAGE: &[u8] = include_bytes!("../static/index.html");
+const PAGE: &str = include_str!("../static/index.html");
 const STYLE: &[u8] = include_bytes!("../static/style.css");
 const SCRIPT: &[u8] = include_bytes!("../static/app.js");
 /// The app's own icon, so that the page's tab looks like the app.
 const ICON: &[u8] = include_bytes!("../../app/assets/icon.png");
+
+/// The page, asking for its style sheet and its script by addresses that
+/// change whenever either does. Something between the server and the
+/// browser may keep the two for hours whatever they are sent with, and a
+/// new page would then meet an old script.
+static VERSIONED_PAGE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    use std::hash::{Hash, Hasher};
+    // The same for every run of one build, which is what matters here.
+    let mut hasher = std::hash::DefaultHasher::new();
+    (STYLE, SCRIPT).hash(&mut hasher);
+    let version = format!("{:016x}", hasher.finish());
+    PAGE.replace(
+        "href=\"/style.css\"",
+        &format!("href=\"/style.css?v={version}\""),
+    )
+    .replace("src=\"/app.js\"", &format!("src=\"/app.js?v={version}\""))
+    .into_bytes()
+});
 
 async fn page(content_type: &'static str, body: &'static [u8]) -> Response {
     // Checked again on every load, so that a new version of the page
