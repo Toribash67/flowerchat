@@ -1008,8 +1008,10 @@ document.addEventListener('visibilitychange', () => {
 // ---------------------------------------------------------------------------
 // Messages as Markdown. A message is somebody else's to write, so it is
 // never made into HTML as text: every piece of it becomes an element or
-// the text of one. Nothing a message points at is fetched, and its links
-// lead to a web page or a mail address, or nowhere.
+// the text of one. Its links lead to a web page or a mail address, or
+// nowhere. A link to a picture has the picture shown under it, which is
+// the one thing fetched from where a message says: that tells the place
+// that someone read the message, but not from which page.
 
 function el(tag, className) {
   const made = document.createElement(tag);
@@ -1028,6 +1030,35 @@ function anchor(url) {
   link.title = url;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
+  return link;
+}
+
+/** Whether `url` is the web address of a picture, going by how it ends. */
+function isPictureAddress(url) {
+  const match = /^https?:\/\/[^/?#]+\/([^?#]*)/i.exec(url || '');
+  return !!match && /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(match[1]);
+}
+
+/** Scrolls the chat down for a picture that has just got its height, if the chat was at its end. */
+function keepAtEnd(image) {
+  const timeline = $('timeline');
+  if (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < image.height + 80) {
+    timeline.scrollTop = timeline.scrollHeight;
+  }
+}
+
+/** The picture at `url`, to click through to. What is no picture after all is not shown. */
+function linkedPicture(url) {
+  const link = anchor(url);
+  link.className = 'linked-picture';
+  const image = el('img');
+  image.alt = '';
+  image.loading = 'lazy';
+  image.referrerPolicy = 'no-referrer';
+  image.addEventListener('error', () => link.remove());
+  image.addEventListener('load', () => keepAtEnd(image));
+  image.src = url;
+  link.append(image);
   return link;
 }
 
@@ -1091,8 +1122,7 @@ function inline(text, into, inLink = false) {
       continue;
     }
     if (!inLink) {
-      // A picture is not fetched from wherever a message says: it is a
-      // link to there.
+      // A picture is written as a link here. Its paragraph shows it.
       if ((char === '[' || (char === '!' && next === '[')) && (match = NAMED_LINK.exec(rest)) && mayOpen(match[2])) {
         flush();
         const link = anchor(match[2]);
@@ -1266,6 +1296,9 @@ function blocks(lines, into, depth = 0) {
         at++;
       } while (at < lines.length && !blank(lines[at]) && (depth >= DEEPEST || !starts(lines[at])));
       into.append(paragraph);
+      // The pictures it links to, each once, under it.
+      const pictures = [...paragraph.querySelectorAll('a')].map((link) => link.getAttribute('href')).filter(isPictureAddress);
+      for (const url of new Set(pictures)) into.append(linkedPicture(url));
     }
   }
 }
@@ -1442,12 +1475,7 @@ function drawFile(offer) {
     image.src = offer.url;
     // What is no picture after all, whatever its name says, is not shown.
     image.addEventListener('error', () => { picture.hidden = true; });
-    image.addEventListener('load', () => {
-      const timeline = $('timeline');
-      if (timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < image.height + 80) {
-        timeline.scrollTop = timeline.scrollHeight;
-      }
-    });
+    image.addEventListener('load', () => keepAtEnd(image));
     picture.href = offer.url;
     picture.title = `Open ${offer.name}`;
     picture.replaceChildren(image);

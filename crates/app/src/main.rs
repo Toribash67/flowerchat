@@ -14,13 +14,18 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use eframe::egui;
 use flowerchat_app::files;
-use flowerchat_app::model::{Directory, OwnShare, RoomModel, is_picture, meter_level};
+use flowerchat_app::markdown;
+use flowerchat_app::model::{Directory, EntryKind, OwnShare, RoomModel, is_picture, meter_level};
 use flowerchat_app::pictures::Thumbs;
 use flowerchat_app::screen::{self, Cast, Pick, Picked};
 use flowerchat_app::settings::{DeviceChoice, SendMode, Settings};
 use flowerchat_app::talk::Talk;
 use flowerchat_app::theme;
 use flowerchat_app::views::{self, Action, Env, Picture, Screen, UiState};
+
+/// How many of the latest entries of the chat are looked through, every
+/// time the window is drawn, for pictures that messages link to.
+const LOOKED_AT_FOR_PICTURES: usize = 30;
 use flowerchat_client::audio::{self, AudioDevice, AudioDevices, DeviceWatch, MicCheck};
 use flowerchat_client::session::{
     self, AudioSettings, Codec, Command, Event, FrameSink, SessionConfig, ShareCodec,
@@ -345,6 +350,21 @@ impl App {
         for file in shared.room.files().filter(|file| file.is_picture()) {
             if let Some(path) = file.path() {
                 self.thumbs.want(path, ctx);
+            }
+        }
+        // The pictures that messages link to. What is new is at the end,
+        // and this runs whenever something arrives.
+        let recent = shared
+            .room
+            .timeline
+            .iter()
+            .rev()
+            .take(LOOKED_AT_FOR_PICTURES);
+        for entry in recent {
+            if let EntryKind::Message { text, .. } = &entry.kind {
+                for url in markdown::picture_addresses(text) {
+                    self.thumbs.want_linked(&url, ctx);
+                }
             }
         }
     }

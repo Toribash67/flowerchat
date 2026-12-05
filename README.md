@@ -171,13 +171,17 @@ columns at the sides get wider or narrower by dragging their edges, and
 the widths are remembered. Below 900 px wide the columns collapse into
 one, where the list of people shows those figures without a click.
 
-A message is written as Markdown: `**bold**`, `*italic*`, `~~struck~~`,
-`` `code` ``, lists, quotes, headings, and code on lines of its own between
+A message is written as Markdown: `**bold**`, `*italic*`, `~~struck~~`, ``
+`code` ``, lists, quotes, headings, and code on lines of its own between
 lines of three backticks, which gets a button that copies it. Enter sends,
-and Shift with Enter starts a new line. A web address becomes a link
-without anything around it, and a click on it opens the browser; a link
-that leads to anything but a web page or a mail address opens nothing.
-Pictures a message points at are shown as links, not fetched.
+and Shift with Enter starts a new line. A web address becomes a link without
+anything around it, and a click on it opens the browser; a link that leads
+to anything but a web page or a mail address opens nothing. A link to a
+picture (an address ending in png, jpg, jpeg, gif, webp or bmp) has the
+picture shown under the message, in the app and on the web page. It is
+fetched from wherever the link leads, which tells that place that someone
+read the message; the app takes at most 25 MB from it and waits at most 20
+seconds.
 
 Files are shared with the paperclip beside the message field, or by
 dropping them on the window. They go from one computer to the other and

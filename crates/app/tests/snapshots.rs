@@ -568,6 +568,50 @@ fn room_wide_with_files() {
     });
 }
 
+/// Links to pictures have their pictures under the messages they are in:
+/// one that is here, one on its way, and one that turned out to be none.
+#[test]
+fn room_wide_with_linked_pictures() {
+    let mut room = room();
+    room.timeline.truncate(1);
+    room.say(
+        "21:02",
+        "kim".into(),
+        "the view from up here: https://example.org/photos/hills.jpg".into(),
+    );
+    room.say(
+        "21:03",
+        "sam".into(),
+        "and ![the map](https://example.org/map.png) we used".into(),
+    );
+    room.say(
+        "21:04",
+        "jo".into(),
+        "this one is gone https://example.org/gone.gif but this is no picture: \
+         https://example.org/page"
+            .into(),
+    );
+    let mut state = form();
+    let devices = devices();
+    let mut thumbs = None;
+    snapshot("room_wide_with_linked_pictures", WIDE, |ui| {
+        let thumbs = thumbs.get_or_insert_with(|| {
+            let photo = ui
+                .ctx()
+                .load_texture("photo", fake_photo(), egui::TextureOptions::LINEAR);
+            let mut thumbs = Thumbs::default();
+            thumbs.insert_linked("https://example.org/photos/hills.jpg", Some(photo));
+            thumbs.insert_linked("https://example.org/map.png", None);
+            thumbs
+        });
+        let env = Env {
+            thumbs,
+            ..env(&devices)
+        };
+        views::draw(ui, Screen::Room(&room), &env, &mut state);
+    });
+}
+
 /// The edge of the column with the rooms is dragged to the right, and the
 /// edge of the audio settings to the left. Both get wider, and the chat
 /// between them makes do with what is left.

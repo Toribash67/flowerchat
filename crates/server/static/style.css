@@ -399,6 +399,10 @@ table.compare tr:last-child td { border-bottom: none; }
 .text .code:hover .copy, .text .code .copy:focus-visible { opacity: 1; }
 @media (hover: none) { .text .code .copy { opacity: 1; } }
 
+/* The picture a message links to, under the text that links to it. */
+.text .linked-picture { align-self: flex-start; max-width: 100%; line-height: 0; }
+.text .linked-picture img { max-width: 100%; max-height: 300px; border-radius: 5px; }
+
 /* A file: its picture, if it is one that is here, over a card. */
 .file { display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; margin-top: .15rem; }
 .file .picture { display: block; max-width: 100%; line-height: 0; }

@@ -2460,11 +2460,20 @@ fn chat(
         let height = draft_height(ui);
         let (above, below) = whole.split_top_bottom_at_y(whole.bottom() - height);
         let above = above.with_max_y(above.max.y - 8.0);
+        // Neither is let to ask for more: what they are in may be a
+        // column whose width is the user's to set, and it would take a
+        // wish for more room as a reason to grow.
+        ui.allocate_rect(whole, Sense::hover());
         let field = egui::UiBuilder::new()
             .max_rect(below)
             .layout(Layout::right_to_left(Align::Max));
-        ui.scope_builder(field, |ui| composer(ui, room, state, actions, height));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| {
+        let mut field = ui.new_child(field);
+        field.shrink_clip_rect(below);
+        composer(&mut field, room, state, actions, height);
+        let mut messages = ui.new_child(egui::UiBuilder::new().max_rect(above));
+        messages.shrink_clip_rect(above);
+        {
+            let ui = &mut messages;
             if titled {
                 ui.label(strong("Chat"));
                 ui.add_space(4.0);
@@ -2481,7 +2490,7 @@ fn chat(
                         });
                     }
                 });
-        });
+        }
     });
 }
 
@@ -2609,7 +2618,7 @@ fn timeline_entry(ui: &mut Ui, entry: &Entry, env: &Env<'_>, actions: &mut Vec<A
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 head(ui, from);
-                markdown::draw(ui, text);
+                markdown::draw(ui, text, env.thumbs);
             });
         }
         EntryKind::File { from, file } => {

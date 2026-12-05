@@ -17,6 +17,7 @@ use egui::{
 use egui_phosphor::regular as icon;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+use crate::pictures::{Thumb, Thumbs};
 use crate::theme;
 
 /// Rewrites `text` so that it reads as chat when drawn as Markdown: web
@@ -131,6 +132,62 @@ pub fn may_open(url: &str) -> bool {
     ["https://", "http://", "mailto:"]
         .iter()
         .any(|scheme| url.starts_with(scheme))
+}
+
+/// Whether `url` is the web address of a picture, going by how it ends:
+/// such a link has its picture shown under the message it is in.
+pub fn is_picture_address(url: &str) -> bool {
+    let lower = url.trim_start().to_ascii_lowercase();
+    let Some(rest) = ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| lower.strip_prefix(scheme))
+    else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or_default();
+    match path.split_once('/') {
+        Some((host, name)) => !host.is_empty() && crate::model::is_picture(name),
+        None => false,
+    }
+}
+
+/// The web addresses of the pictures a message links to, each once.
+pub fn picture_addresses(text: &str) -> Vec<String> {
+    fn gather(blocks: &[Block], found: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(text) | Block::Heading(_, text) => {
+                    for url in linked_pictures(text) {
+                        if !found.iter().any(|known| known == url) {
+                            found.push(url.to_owned());
+                        }
+                    }
+                }
+                Block::Quote(blocks) => gather(blocks, found),
+                Block::List(_, items) => items.iter().for_each(|item| gather(item, found)),
+                Block::Code(_) | Block::Rule => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    gather(&read(text), &mut found);
+    found
+}
+
+/// The pictures that a stretch of text links to, each once, in order.
+fn linked_pictures(text: &[Inline]) -> Vec<&str> {
+    let mut found: Vec<&str> = Vec::new();
+    for piece in text {
+        if let Inline::Text {
+            link: Some(url), ..
+        } = piece
+            && is_picture_address(url)
+            && !found.contains(&url.as_str())
+        {
+            found.push(url);
+        }
+    }
+    found
 }
 
 // --- Reading ---------------------------------------------------------------
@@ -325,20 +382,25 @@ const HEADINGS: [f32; 3] = [18.0, 16.0, 14.0];
 const INDENT: f32 = 18.0;
 
 /// Draws a message as Markdown: what [`read`] makes of it.
-pub fn draw(ui: &mut Ui, text: &str) {
+pub fn draw(ui: &mut Ui, text: &str, thumbs: &Thumbs) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         // A line of text is as tall as its text, not as a button.
         ui.spacing_mut().interact_size.y = 0.0;
-        draw_blocks(ui, &read(text));
+        draw_blocks(ui, &read(text), thumbs);
     });
 }
 
-fn draw_blocks(ui: &mut Ui, blocks: &[Block]) {
+fn draw_blocks(ui: &mut Ui, blocks: &[Block], thumbs: &Thumbs) {
     let colors = theme::colors();
     for (place, block) in blocks.iter().enumerate() {
         match block {
-            Block::Paragraph(text) => draw_text(ui, text, theme::BODY, false),
+            Block::Paragraph(text) => {
+                draw_text(ui, text, theme::BODY, false);
+                for url in linked_pictures(text) {
+                    draw_linked_picture(ui, url, thumbs);
+                }
+            }
             Block::Heading(level, text) => {
                 let size = HEADINGS[usize::from(*level - 1).min(HEADINGS.len() - 1)];
                 draw_text(ui, text, size, true);
@@ -349,7 +411,7 @@ fn draw_blocks(ui: &mut Ui, blocks: &[Block]) {
                     ui.add_space(INDENT - ui.spacing().item_spacing.x);
                     ui.vertical(|ui| {
                         ui.visuals_mut().override_text_color = Some(colors.muted);
-                        draw_blocks(ui, blocks);
+                        draw_blocks(ui, blocks, thumbs);
                     });
                 });
                 let bar = Rect::from_min_max(
@@ -374,7 +436,7 @@ fn draw_blocks(ui: &mut Ui, blocks: &[Block]) {
                             FontId::proportional(theme::BODY),
                             colors.muted,
                         );
-                        ui.vertical(|ui| draw_blocks(ui, item));
+                        ui.vertical(|ui| draw_blocks(ui, item, thumbs));
                     });
                 }
             }
@@ -382,6 +444,45 @@ fn draw_blocks(ui: &mut Ui, blocks: &[Block]) {
                 ui.separator();
             }
         }
+    }
+}
+
+/// The largest a linked picture is drawn.
+const PICTURE_AT_MOST: Vec2 = Vec2::new(420.0, 300.0);
+
+/// Draws the picture a message links to, under the text that links to it,
+/// once it has been fetched. A click on it opens what it was fetched from.
+fn draw_linked_picture(ui: &mut Ui, url: &str, thumbs: &Thumbs) {
+    match thumbs.linked(url) {
+        Some(Thumb::Ready(picture)) => {
+            let size = picture.size_vec2();
+            let most = Vec2::new(
+                ui.available_width().min(PICTURE_AT_MOST.x),
+                PICTURE_AT_MOST.y,
+            );
+            let scale = (most.x / size.x).min(most.y / size.y).min(1.0);
+            let image = egui::Image::new((picture.id(), size * scale))
+                .corner_radius(CornerRadius::same(theme::RADIUS))
+                .sense(Sense::click());
+            let shown = ui
+                .add(image)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(url);
+            shown.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, format!("Open {url}"))
+            });
+            if shown.clicked() && may_open(url) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+        Some(Thumb::Reading) => {
+            let waiting = RichText::new("Fetching the picture…")
+                .size(theme::TINY)
+                .color(theme::colors().muted);
+            ui.label(waiting);
+        }
+        // What is no picture after all is left as the link it is.
+        Some(Thumb::Unreadable) | None => {}
     }
 }
 
@@ -521,6 +622,42 @@ mod tests {
             look,
             link: None,
         }
+    }
+
+    #[test]
+    fn the_pictures_a_message_links_to_are_found() {
+        for url in [
+            "https://example.org/a.png",
+            "http://example.org/b/c.JPG?size=large#top",
+            "https://example.org/cat.webp",
+        ] {
+            assert!(is_picture_address(url), "{url}");
+        }
+        for url in [
+            "https://example.org/a.png.exe",
+            "https://example.org/page",
+            "https://photo.png",
+            "https://example.org/?file=a.png",
+            "mailto:a.png",
+            "file:///C:/a.png",
+            "https://example.org/a.svg",
+        ] {
+            assert!(!is_picture_address(url), "{url}");
+        }
+        let text = prepare(
+            "look https://example.org/a.png and ![this](https://example.org/b.gif),              [again](https://example.org/a.png), not https://example.org/page
+             > and https://example.org/c.jpg
+
+`https://example.org/d.png`",
+        );
+        assert_eq!(
+            picture_addresses(&text),
+            [
+                "https://example.org/a.png",
+                "https://example.org/b.gif",
+                "https://example.org/c.jpg"
+            ]
+        );
     }
 
     #[test]
