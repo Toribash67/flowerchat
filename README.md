@@ -495,7 +495,8 @@ or later: see `LICENSE`. Version 3 and not 2, because some of what it is
 built on is under the Apache License 2.0, which only goes together with
 the later one. The font the app carries, Inter, is under the SIL Open Font
 License (`crates/app/assets/Inter-LICENSE.txt`), and so are the fonts its
-formulas are set in, which are KaTeX's. KaTeX and highlight.js, which the
+formulas are set in, which are KaTeX's (`KaTeX-fonts-LICENSE.txt` beside
+it). KaTeX and highlight.js, which the
 server carries for the page, are under the MIT and the BSD 3-Clause
 license, each beside its files in `crates/server/static/vendor`.
 

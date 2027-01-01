@@ -98,6 +98,7 @@ while ($waiting.Count -gt 0) {
 
 Copy-Item "$PSScriptRoot\THIRD-PARTY.txt" $Out
 Copy-Item "$PSScriptRoot\..\LICENSE" "$Out\LICENSE.txt"
+Copy-Item "$PSScriptRoot\..\crates\app\assets\*-LICENSE.txt" $Out
 
 $files = Get-ChildItem -Recurse -File $Out
 '{0} files, {1:N0} MB in {2}' -f $files.Count, (($files | Measure-Object Length -Sum).Sum / 1MB), (Resolve-Path $Out)

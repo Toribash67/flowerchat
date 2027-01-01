@@ -3,6 +3,9 @@ or later: see LICENSE.txt. Its source code is at
 
     https://github.com/Toribash67/flowerchat
 
+The fonts it carries, Inter for its text and KaTeX's for formulas, are under
+the SIL Open Font License: see Inter-LICENSE.txt and KaTeX-fonts-LICENSE.txt.
+
 It comes with parts of GStreamer 1.28 and the libraries GStreamer itself is
 built on, as the GStreamer project distributes them for macOS, with only
 the half for another kind of processor left out and the signature that

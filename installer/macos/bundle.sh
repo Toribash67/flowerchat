@@ -113,6 +113,7 @@ rm -rf "$(dirname "$iconset")"
 
 cp "$here/THIRD-PARTY.txt" "$contents/Resources/"
 cp "$root/LICENSE" "$contents/Resources/LICENSE.txt"
+cp "$root"/crates/app/assets/*-LICENSE.txt "$contents/Resources/"
 
 # A Mac with Apple's processor runs nothing that is not signed, and adding
 # to the programs above undid the signatures they were built with. Signed
