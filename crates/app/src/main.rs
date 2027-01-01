@@ -423,7 +423,7 @@ impl App {
                     Ok(_) => room.keep(Some(from), id, to),
                     Err(err) => {
                         let text = format!("{} could not be saved: {err}", file.name);
-                        room.log(&clock(), text);
+                        room.notice(&clock(), text);
                     }
                 }
                 return;
@@ -531,7 +531,7 @@ impl App {
                 Err(reason) => {
                     shared.room.me.share = OwnShare::NotSharing;
                     let problem = format!("the screen cannot be shared, because {reason}");
-                    shared.room.log(&clock(), sentence(&problem));
+                    shared.room.notice(&clock(), sentence(&problem));
                 }
             }
             ctx.request_repaint();
@@ -549,14 +549,16 @@ impl App {
         if let Some(Err(reason)) = &chosen {
             let problem = format!("the screen cannot be shared, because {reason}");
             let mut shared = active.shared.lock().unwrap();
-            shared.room.log(&clock(), sentence(&problem));
+            shared.room.notice(&clock(), sentence(&problem));
         }
         let chosen = chosen.and_then(Result::ok);
-        let Some((Pick::Chosen { source, cast }, settings)) = chosen.zip(self.share_settings)
-        else {
+        let Some(Pick::Chosen { source, cast }) = chosen else {
             active.shared.lock().unwrap().room.me.share = OwnShare::NotSharing;
             return;
         };
+        // As they are now: they are set in the panel that asked.
+        let settings = self.ui.settings.share();
+        self.share_settings = Some(settings);
         *active.cast.lock().unwrap() = Some(cast);
         let source = ShareSource::Screen(source);
         let _ = active
@@ -725,7 +727,7 @@ impl App {
         };
         let problem = sentence(&format!("{err:#}"));
         match &self.active {
-            Some(active) => active.shared.lock().unwrap().room.log(&clock(), problem),
+            Some(active) => active.shared.lock().unwrap().room.notice(&clock(), problem),
             None => self.error = Some(problem),
         }
     }
@@ -967,6 +969,7 @@ impl eframe::App for App {
             transmitting: self.talk.transmitting(),
             picture,
             codecs: &self.codecs,
+            desktop_asks: screen::DESKTOP_ASKS,
             thumbs: &self.thumbs,
         };
         let mic_level = f32::from_bits(self.lobby_level.load(Ordering::Relaxed));

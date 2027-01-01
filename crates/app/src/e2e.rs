@@ -548,7 +548,12 @@ fn screens_are_shared_and_watched_through_the_interface() {
         assert!(seen.sound > 0, "and its sound with it");
     }
 
-    // Without sound, and with it again.
+    // Without sound, and with it again. The settings of the share are in a
+    // card, which stays open until something else is clicked.
+    harness
+        .get_by_role_and_label(button, "Sharing settings")
+        .click();
+    run(&mut harness, 0.5);
     harness.get_by_label("With sound").click();
     run(&mut harness, 1.5);
     seen.lock().unwrap().sound = 0;
@@ -559,25 +564,22 @@ fn screens_are_shared_and_watched_through_the_interface() {
     assert!(seen.lock().unwrap().sound > 0, "the sound is back");
 
     // A smaller picture and fewer frames, chosen while sharing. The
-    // pickers for the share are the four on the left, in two rows; the
-    // others are for sound.
+    // pickers for the share are the four in the card, one under another;
+    // the others are for sound, on the right.
     let pick = |harness: &mut Harness<'_, App>, picker: usize, choice: &str| {
         let mut pickers: Vec<_> = harness
             .get_all_by_role(Role::ComboBox)
-            .filter(|picker| picker.rect().left() < 240.0)
+            .filter(|picker| picker.rect().right() < 640.0)
             .collect();
-        pickers.sort_by(|a, b| {
-            let place = |rect: egui::Rect| (rect.top().round() as i32, rect.left().round() as i32);
-            place(a.rect()).cmp(&place(b.rect()))
-        });
-        assert_eq!(pickers.len(), 4, "size and rate, bitrate and codec");
+        pickers.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        assert_eq!(pickers.len(), 4, "size, rate, bitrate and codec");
         pickers[picker].click();
         drop(pickers);
         run(harness, 0.1);
         harness.get_by_label(choice).click();
         run(harness, 0.5);
     };
-    pick(&mut harness, 0, "Up to 720p");
+    pick(&mut harness, 0, "720p");
     pick(&mut harness, 1, "30 fps");
     run(&mut harness, 2.0);
     assert!(harness.query_by_label("1280 × 720 · 30 fps").is_some());
@@ -623,7 +625,7 @@ fn screens_are_shared_and_watched_through_the_interface() {
         );
     }
     shot(&mut harness, "sharing-hevc");
-    pick(&mut harness, 2, "Automatic bitrate");
+    pick(&mut harness, 2, "Automatic");
     run(&mut harness, 2.0);
     assert!(harness.query_by_label_contains("HEVC · 2.1 Mbps").is_some());
 
@@ -782,7 +784,7 @@ fn what_to_share_is_chosen_in_the_window() {
     // Asked, and answered with nothing.
     harness.get_by_label_contains("Share screen").click();
     run(&mut harness, 0.5);
-    assert!(harness.query_by_label("Share what?").is_some());
+    assert!(harness.query_by_label("Windows").is_some());
     assert!(
         harness
             .query_by_label_contains("Choosing a screen")
@@ -791,7 +793,7 @@ fn what_to_share_is_chosen_in_the_window() {
     shot(&mut harness, "choosing");
     harness.get_by_role_and_label(button, "Cancel").click();
     run(&mut harness, 0.5);
-    assert!(harness.query_by_label("Share what?").is_none());
+    assert!(harness.query_by_label("Windows").is_none());
     assert!(harness.query_by_label_contains("Share screen").is_some());
 
     // Asked again, and answered with the first screen. The list is made
@@ -800,7 +802,7 @@ fn what_to_share_is_chosen_in_the_window() {
     run(&mut harness, 1.5);
     harness.get_by_role_and_label(button, "Screen 1").click();
     run(&mut harness, 4.0);
-    assert!(harness.query_by_label("Share what?").is_none());
+    assert!(harness.query_by_label("Windows").is_none());
     assert!(harness.query_by_label_contains("Stop sharing").is_some());
     assert!(
         harness.query_by_label_contains("· 60 fps").is_some(),

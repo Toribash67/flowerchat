@@ -14,6 +14,7 @@ use flowerchat_app::pictures::Thumbs;
 use flowerchat_app::screen::{Choice, Choices};
 use flowerchat_app::settings::{DeviceChoice, SendMode};
 use flowerchat_app::talk::GlobalKey;
+use flowerchat_app::timeline::Happening;
 use flowerchat_app::views::{self, Env, Picture, Screen, Tab, UiState};
 use flowerchat_client::audio::{AudioDevice, AudioDevices};
 use flowerchat_client::session::{
@@ -57,31 +58,40 @@ fn room() -> RoomModel {
     let charlie = PeerRow::new(6, "charlie");
     room.peers = vec![alex, sam, kim, jo, charlie];
 
-    let event = |time: &str, text: &str| Entry {
+    let event = |time: &str, happening| Entry {
         time: time.into(),
-        kind: EntryKind::Event(text.into()),
+        kind: EntryKind::Event(happening),
     };
     let message = |time: &str, from: &str, text: &str| Entry {
         time: time.into(),
         kind: EntryKind::Message {
             from: from.into(),
+            by: None,
             text: text.into(),
         },
     };
     room.timeline = vec![
-        event("20:58", "You joined lounge"),
-        event("20:58", "alex connected"),
-        event("20:58", "sam connected"),
+        event(
+            "20:58",
+            Happening::WeJoined {
+                room: "lounge".into(),
+                with: vec!["alex".into(), "sam".into()],
+            },
+        ),
+        event("20:58", Happening::Connected("alex".into())),
+        event("20:58", Happening::Connected("sam".into())),
         message(
             "21:00",
             "sam",
             "evening! is the sound better than last time?",
         ),
         message("21:01", "robin", "much better on my end, no echo at all"),
-        event("21:02", "kim muted"),
-        event("21:03", "jo connected"),
+        event("21:02", Happening::Arrived("kim".into())),
+        event("21:02", Happening::Arrived("jo".into())),
+        event("21:03", Happening::Connected("jo".into())),
+        event("21:03", Happening::Connected("kim".into())),
         message("21:04", "alex", "can everyone hear me alright?"),
-        event("21:04", "charlie joined, connecting"),
+        event("21:04", Happening::Arrived("charlie".into())),
     ];
     room
 }
@@ -194,6 +204,7 @@ fn env(devices: &AudioDevices) -> Env<'_> {
         transmitting: true,
         picture: None,
         codecs: &CODECS,
+        desktop_asks: false,
         thumbs: &NO_PICTURES,
     }
 }
@@ -226,7 +237,7 @@ fn room_with_share() -> RoomModel {
     room.peers[0].stream_volume = 0.8;
     room.timeline.push(Entry {
         time: "21:04".into(),
-        kind: EntryKind::Event("alex started sharing a screen".into()),
+        kind: EntryKind::Event(Happening::Other("alex started sharing a screen".into())),
     });
     room
 }
@@ -251,6 +262,7 @@ fn room_watching() -> RoomModel {
         time: "21:06".into(),
         kind: EntryKind::Message {
             from: "jo".into(),
+            by: Some(5),
             text: "looks sharp, text is readable".into(),
         },
     });
@@ -478,6 +490,154 @@ fn room_wide_with_formatting() {
     let mut state = form();
     let devices = devices();
     snapshot("room_wide_with_formatting", WIDE, |ui| {
+        views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+    });
+}
+
+/// The chat with formulas in it: in a line of text, on lines of their
+/// own, one taller than its line, one that cannot be typeset, and what
+/// only looks like one.
+#[test]
+fn room_wide_with_math() {
+    let mut room = room();
+    room.timeline.truncate(3);
+    room.say(
+        "21:00",
+        "sam".into(),
+        concat!(
+            "Euler has it that $e^{i\\pi} + 1 = 0$, and for $a \\ne 0$ the roots of ",
+            "$ax^2 + bx + c$ are\n",
+            "$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$\n",
+            "which is all there is to it.",
+        )
+        .into(),
+    );
+    room.say(
+        "21:01",
+        "robin".into(),
+        concat!(
+            "In a line a sum is set small, $\\sum_{i=1}^{n} \\frac{1}{i^2}$, and the ",
+            "line makes room for it. It cost $5 and then $6, `$x$` is code, ",
+            "`echo $HOME:$PATH` and $HOME:$PATH are not math, and neither is ",
+            "$\\frac{1}{$. LaTeX's own brackets work too: \\(\\alpha + \\beta\\).\n\n",
+            "> quoted: $\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$\n\n",
+            "$$\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} ",
+            "\\begin{pmatrix} x \\\\ y \\end{pmatrix} = ",
+            "\\begin{pmatrix} ax + by \\\\ cx + dy \\end{pmatrix}$$",
+        )
+        .into(),
+    );
+    room.say(
+        "21:02",
+        "sam".into(),
+        concat!(
+            "What is no command, as in $\\nosuch{x}$, is said to be none:\n",
+            "$$\\frac{1}{2} + \\nosuch{x}$$",
+        )
+        .into(),
+    );
+    let mut state = form();
+    let devices = devices();
+    snapshot("room_wide_with_math", WIDE, |ui| {
+        views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+    });
+}
+
+/// The chat with the same math written the way Typst has it and the way
+/// LaTeX has it, which is to look the same: in a line, on lines of its
+/// own in both of the ways there are to write that, and with lines that
+/// line up.
+#[test]
+fn room_wide_with_typst() {
+    let mut room = room();
+    room.timeline.truncate(3);
+    room.say(
+        "21:00",
+        "sam".into(),
+        concat!(
+            "As Typst: $sum_(i=1)^n 1/i^2 <= pi^2/6$ and $x in RR$, $f: A -> B$, ",
+            "$lim_(x -> 0) (sin x)/x = 1$.\n",
+            "As LaTeX: $\\sum_{i=1}^{n} \\frac{1}{i^2} \\leq \\frac{\\pi^2}{6}$ and ",
+            "$x \\in \\mathbb{R}$, $f: A \\rightarrow B$, ",
+            "$\\lim_{x \\rightarrow 0} \\frac{\\sin x}{x} = 1$.",
+        )
+        .into(),
+    );
+    room.say(
+        "21:01",
+        "robin".into(),
+        concat!(
+            "A line of its own, with a space inside each dollar sign:\n",
+            "$ x = (-b plus.minus sqrt(b^2 - 4 a c))/(2 a) $\n",
+            "or between two of them:\n",
+            "$$mat(a, b; c, d) vec(x, y) = vec(a x + b y, c x + d y)$$\n",
+            "and lines that line up:\n",
+            "$ (a + b)^2 &= (a + b)(a + b) \\\n",
+            "  &= a^2 + 2 a b + b^2 $\n",
+            "It cost 5 $ and then 6 $, which is money.\n\n",
+            "> and quoted:\n> $ integral_0^oo e^(-x^2) dif x = sqrt(pi)/2 $",
+        )
+        .into(),
+    );
+    room.say(
+        "21:02",
+        "sam".into(),
+        concat!(
+            "$ f(x) = cases(x^2 & \"if\" x >= 0, -x & \"otherwise\") $\n",
+            "and $abs(x) <= norm(bold(v))$, $binom(n, k)$, $hat(x) dot arrow(y)$, ",
+            "$A subset.eq B$, $forall epsilon > 0 exists delta$.",
+        )
+        .into(),
+    );
+    let mut state = form();
+    let devices = devices();
+    snapshot("room_wide_with_typst", WIDE, |ui| {
+        views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+    });
+}
+
+/// The chat with code in the languages it was said to be in.
+#[test]
+fn room_wide_with_code() {
+    let mut room = room();
+    room.timeline.truncate(3);
+    room.say(
+        "21:00",
+        "sam".into(),
+        concat!(
+            "```python\n",
+            "# the rooms with someone in them\n",
+            "def busy(rooms: dict[str, list[str]]) -> list[str]:\n",
+            "    return [name for name, people in rooms.items() if len(people) > 0]\n",
+            "```\n",
+            "or in the shell:\n",
+            "```sh\n",
+            "curl -s https://chat.example.org/rooms | jq '.[] | select(.people > 0)'\n",
+            "```",
+        )
+        .into(),
+    );
+    room.say(
+        "21:01",
+        "robin".into(),
+        concat!(
+            "```json\n",
+            "{ \"room\": \"lounge\", \"people\": 6, \"open\": true }\n",
+            "```\n",
+            "```diff\n",
+            "-let buffer = 80;\n",
+            "+let buffer = 40;\n",
+            "```\n",
+            "and with no language named:\n",
+            "```\n",
+            "let buffer = 40; // as it was written\n",
+            "```",
+        )
+        .into(),
+    );
+    let mut state = form();
+    let devices = devices();
+    snapshot("room_wide_with_code", WIDE, |ui| {
         views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
     });
 }
@@ -716,6 +876,7 @@ fn room_wide_push_to_talk() {
         transmitting: false,
         picture: None,
         codecs: &CODECS,
+        desktop_asks: false,
         thumbs: &NO_PICTURES,
     };
     snapshot("room_wide_push_to_talk", WIDE, |ui| {
@@ -740,6 +901,7 @@ fn room_narrow_audio() {
         transmitting: false,
         picture: None,
         codecs: &CODECS,
+        desktop_asks: false,
         thumbs: &NO_PICTURES,
     };
     snapshot("room_narrow_audio", NARROW, |ui| {
@@ -1050,4 +1212,167 @@ fn room_wide_while_writing_and_after_sending() {
     assert_eq!(state.borrow().chat_draft, "");
     assert_eq!(room.borrow().timeline.len(), before + 3);
     harness.snapshot_options("room_wide_after_sending", &options());
+}
+
+/// Files, code and formulas ask for some knowing how. The button beside
+/// the field shows it, in a card that goes away with a click elsewhere.
+#[test]
+fn showing_how_to_write() {
+    let room = room();
+    let state = std::cell::RefCell::new(form());
+    let devices = devices();
+    let _turn = turn();
+    let mut results = egui_kittest::SnapshotResults::new();
+    for (size, name) in [
+        (WIDE, "room_wide_showing_how_to_write"),
+        (NARROW, "room_narrow_showing_how_to_write"),
+    ] {
+        state.borrow_mut().tab = Tab::Chat;
+        let mut harness = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(1.0)
+            .wgpu()
+            .build_ui(|ui| {
+                let mut state = state.borrow_mut();
+                views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+            });
+        harness.run();
+        assert!(harness.query_by_label("Typst: $a/b$").is_none());
+        harness.get_by_label("Formatting").click();
+        harness.run();
+        harness.remove_cursor();
+        harness.run();
+        harness.snapshot_options(name, &options());
+        results.extend_harness(&mut harness);
+        harness.hover_at(egui::pos2(size.x / 2.0, 100.0));
+        harness.drag_at(egui::pos2(size.x / 2.0, 100.0));
+        harness.drop_at(egui::pos2(size.x / 2.0, 100.0));
+        harness.run();
+        assert!(harness.query_by_label("Typst: $a/b$").is_none());
+    }
+}
+
+/// While sharing, the settings of the share are in a card beside the
+/// button that ends it. Choosing from one of its lists leaves it open, and
+/// a click elsewhere closes it.
+#[test]
+fn room_wide_changing_how_we_share() {
+    use egui::accesskit::Role;
+
+    let mut room = room();
+    room.me.share = OwnShare::Sharing(sharing(&[3, 5]));
+    let state = std::cell::RefCell::new(form());
+    let devices = devices();
+    let _turn = turn();
+    let mut harness = Harness::builder()
+        .with_size(WIDE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let mut state = state.borrow_mut();
+            views::draw(ui, Screen::Room(&room), &env(&devices), &mut state);
+        });
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::Button, "Sharing settings")
+        .click();
+    harness.run();
+    assert!(state.borrow().share_settings_open);
+    let resolution = harness
+        .get_all_by_role(Role::ComboBox)
+        .filter(|picker| picker.rect().left() < 600.0)
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("the settings have boxes");
+    resolution.click();
+    harness.run();
+    harness.snapshot_options("room_wide_changing_how_we_share", &options());
+    harness.get_by_label("720p").click();
+    harness.run();
+    assert_eq!(state.borrow().settings.share_height, Some(720));
+    assert!(state.borrow().share_settings_open, "it stays open");
+    harness.drag_at(egui::pos2(700.0, 500.0));
+    harness.drop_at(egui::pos2(700.0, 500.0));
+    harness.run();
+    assert!(!state.borrow().share_settings_open, "and is closed");
+}
+
+/// Where the desktop asks what to share there is no panel with the
+/// settings, and they are beside the button before sharing too.
+#[test]
+fn room_wide_where_the_desktop_asks_what_to_share() {
+    let room = room();
+    let mut state = form();
+    let devices = devices();
+    let env = Env {
+        desktop_asks: true,
+        ..env(&devices)
+    };
+    snapshot("room_wide_where_the_desktop_asks", WIDE, |ui| {
+        views::draw(ui, Screen::Room(&room), &env, &mut state);
+    });
+}
+
+/// Messages that come in while an older one is being read are counted on a
+/// button that goes to them, and so does sending one.
+#[test]
+fn room_wide_reading_further_up() {
+    use std::cell::RefCell;
+
+    let room = RefCell::new(room());
+    for number in 0..40 {
+        let from = ["sam", "jo"][number / 3 % 2];
+        let text = format!("message number {number}");
+        room.borrow_mut().say("21:05", from.into(), text);
+    }
+    let state = RefCell::new(form());
+    let devices = devices();
+    let _turn = turn();
+    let mut harness = Harness::builder()
+        .with_size(WIDE)
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .build_ui(|ui| {
+            let mut state = state.borrow_mut();
+            let asked = views::draw(ui, Screen::Room(&room.borrow()), &env(&devices), &mut state);
+            for action in asked {
+                if let views::Action::SendChat(text) = action {
+                    room.borrow_mut().say("21:07", "robin".into(), text);
+                }
+            }
+        });
+    harness.run();
+    let up = |harness: &mut Harness<'_>| {
+        harness.hover_at(egui::pos2(600.0, 300.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, 400.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    };
+    let last = |harness: &Harness<'_>, text: &str| {
+        let field = harness.get_by_role(egui::accesskit::Role::MultilineTextInput);
+        harness.get_by_label(text).rect().bottom() < field.rect().top()
+    };
+    assert!(harness.query_by_label_contains("new messages").is_none());
+    up(&mut harness);
+    assert!(harness.query_by_label_contains("new messages").is_none());
+    for text in ["one", "two", "three"] {
+        room.borrow_mut().say("21:06", "alex".into(), text.into());
+    }
+    harness.run();
+    harness.snapshot_options("room_wide_reading_further_up", &options());
+    harness.get_by_label("Go to 3 new messages").click();
+    harness.run();
+    assert!(harness.query_by_label_contains("new messages").is_none());
+    assert!(last(&harness, "three"), "the last message is in sight");
+
+    up(&mut harness);
+    assert!(!last(&harness, "three"));
+    state.borrow_mut().chat_draft = "four".into();
+    harness.run();
+    harness.get_by_label("Send").click();
+    harness.run();
+    assert!(last(&harness, "four"), "what we wrote is in sight");
 }

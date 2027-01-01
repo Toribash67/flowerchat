@@ -84,7 +84,7 @@ scaled one: see `copied`) and the encoder.
 ## The app
 
 `installer/macos/build.sh` makes `target/macos/flowerchat.app` and, around
-it, `target/macos/flowerchat-VERSION-arm64.dmg`, 38 MB, which is all a
+it, `target/macos/flowerchat-VERSION-arm64.dmg`, 42 MB, which is all a
 friend needs: opening it shows the app beside the Applications folder, to
 be dragged there. It needs Rust and Xcode's command line tools, and
 nothing from Homebrew. In four steps:

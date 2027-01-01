@@ -650,6 +650,17 @@ mod tests {
                 );
                 check(&format!("a warning on {surface}"), colors.warn, back, 3.0);
             }
+            // Code, which is written on the colour of a text field.
+            let code = colors.code();
+            for (what, front) in [
+                ("a comment", code.comment),
+                ("a keyword", code.keyword),
+                ("a string", code.string),
+                ("a number", code.number),
+                ("a name", code.name),
+            ] {
+                check(&format!("{what} in code"), front, colors.field, 3.0);
+            }
             check("text on the accent", colors.on_accent, colors.accent, 4.0);
             check("text on a warning", colors.on_warn, colors.warn, 4.0);
             let dark_text_suits_it = contrast(colors.background, Color32::BLACK)

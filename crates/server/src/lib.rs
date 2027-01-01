@@ -79,7 +79,16 @@ pub fn app(config: Config) -> Router {
             "/app.js",
             get(|| page("text/javascript; charset=utf-8", SCRIPT)),
         )
+        .route(
+            "/typst.js",
+            get(|| page("text/javascript; charset=utf-8", TYPST)),
+        )
+        .route(
+            "/typst-symbols.txt",
+            get(|| page("text/plain; charset=utf-8", SYMBOLS)),
+        )
         .route("/icon.png", get(|| page("image/png", ICON)))
+        .route("/vendor/{*file}", get(vendored))
         .route("/api/release", get(latest_release))
         .route("/api/server", get(about))
         .route("/download/{file}", get(download))
@@ -91,6 +100,11 @@ pub fn app(config: Config) -> Router {
 const PAGE: &str = include_str!("../static/index.html");
 const STYLE: &[u8] = include_bytes!("../static/style.css");
 const SCRIPT: &[u8] = include_bytes!("../static/app.js");
+/// What reads math written the way Typst has it, and the names Typst has
+/// for symbols. The page fetches both when the first formula turns up,
+/// and the app has the same table in its program.
+const TYPST: &[u8] = include_bytes!("../static/typst.js");
+const SYMBOLS: &[u8] = include_bytes!("../static/typst-symbols.txt");
 /// The app's own icon, so that the page's tab looks like the app.
 const ICON: &[u8] = include_bytes!("../../app/assets/icon.png");
 
@@ -102,7 +116,7 @@ static VERSIONED_PAGE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|
     use std::hash::{Hash, Hasher};
     // The same for every run of one build, which is what matters here.
     let mut hasher = std::hash::DefaultHasher::new();
-    (STYLE, SCRIPT).hash(&mut hasher);
+    (STYLE, SCRIPT, TYPST, SYMBOLS).hash(&mut hasher);
     let version = format!("{:016x}", hasher.finish());
     PAGE.replace(
         "href=\"/style.css\"",
@@ -123,6 +137,63 @@ async fn page(content_type: &'static str, body: &'static [u8]) -> Response {
         body,
     )
         .into_response()
+}
+
+/// What others wrote and the page uses: KaTeX, which draws formulas, with
+/// its fonts, and highlight.js, which colours code. The page fetches each
+/// when the first message that needs it turns up. They are carried here
+/// and not fetched from elsewhere, so that reading a message tells nobody
+/// but this server anything. `static/vendor/README.md` says where each is
+/// from and how to change it for a newer one.
+const VENDORED: &[(&str, &str, &[u8])] = {
+    macro_rules! files {
+        ($($path:literal: $kind:literal,)*) => {
+            &[$(($path, $kind, include_bytes!(concat!("../static/vendor/", $path)) as &[u8]),)*]
+        };
+    }
+    files![
+        "katex-0.19.6/katex.min.js": "text/javascript; charset=utf-8",
+        "katex-0.19.6/katex.min.css": "text/css; charset=utf-8",
+        "katex-0.19.6/LICENSE": "text/plain; charset=utf-8",
+        "katex-0.19.6/fonts/KaTeX_AMS-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Caligraphic-Bold.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Caligraphic-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Fraktur-Bold.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Fraktur-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Main-Bold.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Main-BoldItalic.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Main-Italic.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Main-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Math-BoldItalic.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Math-Italic.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_SansSerif-Bold.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_SansSerif-Italic.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_SansSerif-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Script-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Size1-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Size2-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Size3-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Size4-Regular.woff2": "font/woff2",
+        "katex-0.19.6/fonts/KaTeX_Typewriter-Regular.woff2": "font/woff2",
+        "highlight-11.13.0/highlight.min.js": "text/javascript; charset=utf-8",
+        "highlight-11.13.0/LICENSE": "text/plain; charset=utf-8",
+    ]
+};
+
+/// One of [`VENDORED`]. Its address has its version in it, so what is at
+/// an address never changes, and a browser may keep it for good.
+async fn vendored(Path(file): Path<String>) -> Response {
+    match VENDORED.iter().find(|(path, ..)| *path == file) {
+        Some((_, kind, body)) => (
+            [
+                (header::CONTENT_TYPE, *kind),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            *body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// What a client needs to know before it joins: whether to ask for an

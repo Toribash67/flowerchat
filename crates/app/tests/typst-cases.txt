@@ -1,0 +1,134 @@
+# Math written as Typst, and under each formula, set in by four spaces, the
+# LaTeX it becomes. The app's converter (crates/app/src/typst.rs) and the
+# page's (crates/server/static/app.js) are both held to these, the app's by
+# `cargo test` and the page's by crates/server/tests/page.rs.
+x^2 + y^2 = z^2
+    x^{2} + y^{2} = z^{2}
+E = m c^2
+    E = m c^{2}
+E = mc^2
+    E = mc^{2}
+e^(i pi) + 1 = 0
+    e^{i \pi} + 1 = 0
+sum_(i=1)^n i = (n(n+1))/2
+    \sum_{i=1}^{n} i = \frac{n(n+1)}{2}
+frac(a, b) + sqrt(x) + root(3, x)
+    \frac{a}{b} + \sqrt{x} + \sqrt[3]{x}
+a/b
+    \frac{a}{b}
+(a + b)/(c + d)
+    \frac{a + b}{c + d}
+alpha + beta -> gamma
+    \alpha + \beta \rightarrow \gamma
+x in RR, y in NN
+    x \in \mathbb{R}, y \in \mathbb{N}
+integral_0^oo e^(-x^2) dif x = sqrt(pi)/2
+    \int_{0}^{\infty} e^{-x^{2}} \mathrm{d} x = \frac{\sqrt{\pi}}{2}
+lim_(x -> 0) (sin x)/x = 1
+    \lim_{x \rightarrow 0} \frac{\sin x}{x} = 1
+vec(1, 2, 3)
+    \begin{pmatrix} 1 \\ 2 \\ 3 \end{pmatrix}
+mat(1, 2; 3, 4)
+    \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}
+cases(1 "if" x > 0, 0 "otherwise")
+    \begin{cases} 1 \text{ if } x > 0 \\ 0 \text{ otherwise} \end{cases}
+a != b, a <= b, a >= b
+    a \neq b, a \leq b, a \geq b
+f: A -> B
+    f: A \rightarrow B
+x dot y, x times y
+    x \cdot y, x \times y
+bold(v) + cal(A) + bb(R)
+    \boldsymbol{v} + \mathcal{A} + \mathbb{R}
+binom(n, k)
+    \binom{n}{k}
+abs(x) + norm(v)
+    \left| x \right| + \left\| v \right\|
+{x in A | x > 0}
+    \{x \in A | x > 0\}
+a_i^2 + a_(i j)
+    a_{i}^{2} + a_{i j}
+partial f / partial x
+    \partial \frac{f}{\partial} x
+x' + x''
+    x' + x''
+sin(x) + cos^2 theta
+    \sin(x) + \cos^{2} \theta
+"area" = pi r^2
+    \text{area} = \pi r^{2}
+dx/dt
+    \frac{dx}{dt}
+A sect B union C
+    A \cap B \cup C
+forall x exists y
+    \forall x \exists y
+1/2 + 1/3
+    \frac{1}{2} + \frac{1}{3}
+x^10
+    x^{10}
+nabla dot bold(E) = rho / epsilon_0
+    \nabla \cdot \boldsymbol{E} = \frac{\rho}{\varepsilon_{0}}
+a arrow.r b
+    a \rightarrow b
+overline(x) + hat(y) + tilde(z)
+    \overline{x} + \hat{y} + \tilde{z}
+x = (-b plus.minus sqrt(b^2 - 4 a c))/(2 a)
+    x = \frac{-b \pm \sqrt{b^{2} - 4 a c}}{2 a}
+mat(1, 2; 3, 4; delim: "[")
+    \begin{bmatrix} 1 & 2 \\ 3 & 4 \end{bmatrix}
+mat(a, b; c, d) vec(x, y)
+    \begin{pmatrix} a & b \\ c & d \end{pmatrix} \begin{pmatrix} x \\ y \end{pmatrix}
+vec(1, 2, delim: "[")
+    \begin{bmatrix} 1 \\ 2 \end{bmatrix}
+f(x) = cases(x^2 "if" x >= 0, -x "otherwise")
+    f(x) = \begin{cases} x^{2} \text{ if } x \geq 0 \\ -x \text{ otherwise} \end{cases}
+a => b <=> c |-> d
+    a \Rightarrow b \Leftrightarrow c \mapsto d
+x^(-1) + x^-1 + 2^(n+1)
+    x^{-1} + x^{-1} + 2^{n+1}
+(x + 1)^2 / (x - 1)
+    \frac{(x + 1)^{2}}{x - 1}
+1/(1 + 1/x)
+    \frac{1}{1 + \frac{1}{x}}
+lim_(n -> oo) (1 + 1/n)^n = e
+    \lim_{n \rightarrow \infty} \left( 1 + \frac{1}{n} \right)^{n} = e
+a_1, a_2, ..., a_n
+    a_{1}, a_{2}, \dots, a_{n}
+A = pi r^2 "for a circle"
+    A = \pi r^{2} \text{ for a circle}
+sum_(k=0)^n binom(n, k) = 2^n
+    \sum_{k=0}^{n} \binom{n}{k} = 2^{n}
+hat(x) dot arrow(v) + macron(z)
+    \hat{x} \cdot \vec{v} + \bar{z}
+underbrace(1 + 2 + 3, "six") + overbrace(a + b)
+    \underbrace{1 + 2 + 3}_{\text{six}} + \overbrace{a + b}
+floor(x) + ceil(y) + round(z)
+    \left\lfloor x \right\rfloor + \left\lceil y \right\rceil + \left\lfloor z \right\rceil
+bold(A) bold(x) = lambda bold(x)
+    \boldsymbol{A} \boldsymbol{x} = \lambda \boldsymbol{x}
+op("argmax")_x f(x)
+    \operatorname{argmax}_{x} f(x)
+integral.double f dif x dif y
+    \iint f \mathrm{d} x \mathrm{d} y
+a \ b
+    \begin{aligned} a \\{} b \end{aligned}
+x &= 1 \ y &= 2
+    \begin{aligned} x &= 1 \\{} y &= 2 \end{aligned}
+p -> q, not p or q
+    p \rightarrow q, \neg p \lor q
+RR^n times CC
+    \mathbb{R}^{n} \times \mathbb{C}
+100% of x_0'
+    100\% of x'_{0}
+f'(x) + g''(x)
+    f'(x) + g''(x)
+[a, b] union (c, d)
+    [a, b] \cup (c, d)
+theta.alt + phi.alt + epsilon.alt
+    \vartheta + \phi + \epsilon
+arrow.r.filled + no.such.name + abc
+    \rightarrow + no.such.name + abc
+f(x) = cases(x^2 & "if" x >= 0, -x & "otherwise")
+    f(x) = \begin{cases} x^{2} & \text{if } x \geq 0 \\ -x & \text{otherwise} \end{cases}
+x "is" "even" (n) "or" = 2
+    x \text{ is } \text{even } (n) \text{ or} = 2

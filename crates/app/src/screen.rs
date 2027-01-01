@@ -62,6 +62,10 @@ pub enum Picked {
     Window(u64),
 }
 
+/// Whether the desktop asks what to share, in a window of its own, and
+/// [`choices`] has nothing to ask about in ours.
+pub const DESKTOP_ASKS: bool = !cfg!(any(windows, target_os = "macos"));
+
 /// What there is to share right now. `None` where the desktop does the
 /// asking, and [`pick`] is the way.
 pub fn choices() -> Option<Choices> {

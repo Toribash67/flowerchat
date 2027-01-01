@@ -28,6 +28,7 @@ use crate::screen::{Choice, Choices, Picked};
 use crate::settings::{DeviceChoice, MAX_RECEIVE_BUFFER_MS, SendMode, Settings};
 use crate::talk::GlobalKey;
 use crate::theme::{self, Palette, muted, strong};
+use crate::timeline::{self, Row};
 
 const SIDE_WIDTH: f32 = 232.0;
 /// The narrowest a column at the side of the window can be dragged.
@@ -48,7 +49,15 @@ const BIG_BUTTON_HEIGHT: f32 = 30.0;
 const ICON_SIZE: f32 = 16.0;
 /// Width of the panel that asks what to share, where the window has room.
 const PICKER_WIDTH: f32 = 480.0;
-/// Height of a row in it, and in the list of palettes.
+/// Width of each of the boxes that hold a setting of a share. They stand
+/// under one another.
+const SHARE_BOX_WIDTH: f32 = 180.0;
+/// Width of the card with those settings, opened beside the button that
+/// shares.
+const SHARE_SETTINGS_WIDTH: f32 = 290.0;
+/// Width of the card that shows how a message is written.
+const WRITING_WIDTH: f32 = 440.0;
+/// Height of a row in the panel and in the list of palettes.
 const CHOICE_HEIGHT: f32 = 28.0;
 /// Width of the list of palettes.
 const PALETTES_WIDTH: f32 = 230.0;
@@ -94,6 +103,8 @@ pub struct Env<'a> {
     /// The codecs this machine can share a screen in, and for each whether
     /// its processor would have to encode it.
     pub codecs: &'a [ShareCodec],
+    /// Whether the desktop asks what to share, and not this window.
+    pub desktop_asks: bool,
     /// The server's rooms and who is in them, as far as it has said.
     pub rooms: &'a Directory,
     /// The pictures of the chat, as far as they have been read.
@@ -138,8 +149,11 @@ pub struct UiState {
     /// Whether the shared screen is shown in a window of its own. The
     /// caller draws that window.
     pub popped_out: bool,
-    /// How many chat messages had arrived when the chat was last on screen.
+    /// How many chat messages had arrived when the end of the chat was last
+    /// on screen.
     pub messages_seen: usize,
+    /// Set when the chat is to go to its end, wherever it was scrolled to.
+    pub chat_to_end: bool,
     /// How tall, in pixels of the display, the shared screen was last
     /// drawn. The caller asks for frames of about that size.
     pub picture_height: Option<u32>,
@@ -147,6 +161,8 @@ pub struct UiState {
     /// caller puts it here and keeps it current, on systems that leave
     /// the asking to us.
     pub share_choices: Option<Choices>,
+    /// Whether the card with the settings of a share is open.
+    pub share_settings_open: bool,
 }
 
 /// What the column beside a shared screen shows.
@@ -304,8 +320,9 @@ pub fn draw(ui: &mut Ui, screen: Screen<'_>, env: &Env<'_>, state: &mut UiState)
                 _ if wide => room_wide(ui, room, env, state, &mut actions),
                 _ => room_narrow(ui, room, env, state, &mut actions),
             }
-            if let Some(choices) = &state.share_choices {
-                share_picker(ui, choices, &mut actions);
+            if let Some(choices) = state.share_choices.take() {
+                share_picker(ui, room, &choices, env, &mut state.settings, &mut actions);
+                state.share_choices = Some(choices);
             }
             // Files dropped anywhere on the window are for the room.
             let dropped: Vec<PathBuf> = ui.input(|input| {
@@ -812,7 +829,6 @@ fn room_wide(
     state: &mut UiState,
     actions: &mut Vec<Action>,
 ) {
-    let mode = mode_text(env, state);
     side_panel(ui).show(ui, |ui| {
         Panel::bottom("me")
             .resizable(false)
@@ -821,8 +837,7 @@ fn room_wide(
                 ..Margin::ZERO
             }))
             .show(ui, |ui| {
-                let screen = Some((&mut state.settings, env.codecs));
-                me_block(ui, room, mode, screen, actions);
+                me_block(ui, room, env, state, true, actions);
             });
         // Above that and always in sight, however long the list of rooms.
         Panel::bottom("stay")
@@ -910,7 +925,6 @@ fn room_narrow(
             .fill(theme::colors().panel)
             .inner_margin(margin)
     };
-    let mode = mode_text(env, state);
 
     Panel::top("header")
         .resizable(false)
@@ -965,7 +979,7 @@ fn room_narrow(
         .resizable(false)
         .frame(bar(Margin::symmetric(12, 10)))
         // The Screens tab has what a wider window shows here about sharing.
-        .show(ui, |ui| me_block(ui, room, mode, None, actions));
+        .show(ui, |ui| me_block(ui, room, env, state, false, actions));
 
     CentralPanel::default()
         .frame(
@@ -1039,7 +1053,6 @@ fn room_stream(
     state: &mut UiState,
     actions: &mut Vec<Action>,
 ) {
-    let mode = mode_text(env, state);
     let people = Panel::left("stream-people").frame(
         Frame::new()
             .fill(theme::colors().panel)
@@ -1053,8 +1066,7 @@ fn room_stream(
                 ..Margin::ZERO
             }))
             .show(ui, |ui| {
-                let screen = Some((&mut state.settings, env.codecs));
-                me_block(ui, room, mode, screen, actions);
+                me_block(ui, room, env, state, true, actions);
             });
         CentralPanel::no_frame().show(ui, |ui| {
             row(ui, 36.0, |ui| {
@@ -1400,8 +1412,7 @@ fn screens_tab(
         ui.label(muted("Your screen"));
         own_share_figures(ui, room);
         ui.add_space(2.0);
-        share_pickers(ui, room, &mut state.settings, env.codecs);
-        share_button(ui, &room.me.share, actions);
+        share_button(ui, room, env, state, actions);
     });
 }
 
@@ -2048,13 +2059,13 @@ fn palette_row(ui: &mut Ui, palette: &Palette, chosen: bool) -> egui::Response {
 }
 
 /// Your own status and controls: what you are sending, mute and deafen,
-/// and with `screen`, which holds the choices for it and the codecs there
-/// are to choose from, also what you share of your screen.
+/// and with `screen` also what you share of your screen.
 fn me_block(
     ui: &mut Ui,
     room: &RoomModel,
-    mode: &str,
-    screen: Option<(&mut Settings, &[ShareCodec])>,
+    env: &Env<'_>,
+    state: &mut UiState,
+    screen: bool,
     actions: &mut Vec<Action>,
 ) {
     let me = &room.me;
@@ -2072,8 +2083,8 @@ fn me_block(
     ui.add_space(2.0);
     kv(ui, "Sending", kbps(me.sending_kbps));
     kv(ui, "Codec", "Opus, 48 kHz");
-    kv(ui, "Mode", mode);
-    if screen.is_some() {
+    kv(ui, "Mode", mode_text(env, state));
+    if screen {
         own_share_figures(ui, room);
     }
     ui.add_space(4.0);
@@ -2103,9 +2114,8 @@ fn me_block(
             actions.push(Action::SetDeafened(!me.deafened));
         }
     });
-    if let Some((settings, codecs)) = screen {
-        share_pickers(ui, room, settings, codecs);
-        share_button(ui, &me.share, actions);
+    if screen {
+        share_button(ui, room, env, state, actions);
     }
 }
 
@@ -2140,160 +2150,233 @@ const SHARE_RATES: [u32; 2] = [30, 60];
 /// The bitrates a shared screen can be held to, in Mbit/s.
 const SHARE_MBPS: [u32; 12] = [1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 50];
 
-/// The size, frame rate, bitrate and codec to share a screen at, the last
-/// from among `codecs`. All can be changed while sharing.
-fn share_pickers(ui: &mut Ui, room: &RoomModel, settings: &mut Settings, codecs: &[ShareCodec]) {
-    // What the machine plays, with the call itself left out.
-    if option(ui, settings.share_sound, Mark::Check, "With sound").clicked() {
-        settings.share_sound = !settings.share_sound;
-    }
+/// One setting of a share: what it is on the left, and on the right the
+/// box to choose in. Gives what the box itself answers to.
+fn share_setting(
+    ui: &mut Ui,
+    name: &str,
+    chosen: String,
+    choices: impl FnOnce(&mut Ui),
+) -> egui::Response {
+    let mut shown = None;
+    row(ui, theme::CONTROL_HEIGHT, |ui| {
+        ui.label(muted(name));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let picker = ComboBox::from_id_salt(("share", name))
+                .width(SHARE_BOX_WIDTH)
+                .selected_text(chosen)
+                .truncate()
+                .show_ui(ui, choices);
+            shown = Some(picker.response);
+        });
+    });
+    shown.expect("the row was drawn")
+}
+
+/// The resolution, frame rate, bitrate and codec to share a screen at, the
+/// last from among `codecs`, and whether its sound goes with it. All can
+/// be changed while sharing.
+fn share_settings(ui: &mut Ui, room: &RoomModel, settings: &mut Settings, codecs: &[ShareCodec]) {
+    ui.spacing_mut().item_spacing.y = 4.0;
     let source = match &room.me.share {
         OwnShare::Sharing(sharing) => Some((sharing.source_width, sharing.source_height)),
         _ => None,
     };
+    // A screen smaller than the resolution chosen is sent as it is.
     let height_label = |choice: Option<u32>| match (choice, source) {
-        (None, Some((width, height))) => format!("As it is ({})", resolution(width, height)),
-        (None, None) => "As it is".to_owned(),
-        (Some(height), _) => format!("Up to {height}p"),
+        (None, Some((width, height))) => format!("Native ({})", resolution(width, height)),
+        (None, None) => "Native".to_owned(),
+        (Some(height), _) => format!("{height}p"),
     };
-    row(ui, theme::CONTROL_HEIGHT, |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let width = ui.available_width() - 6.0;
-        ComboBox::from_id_salt("share-height")
-            .width((width * 0.6).floor())
-            .selected_text(height_label(settings.share_height))
-            .truncate()
-            .show_ui(ui, |ui| {
-                for choice in SHARE_HEIGHTS {
-                    let chosen = settings.share_height == choice;
-                    if ui.selectable_label(chosen, height_label(choice)).clicked() {
-                        settings.share_height = choice;
-                    }
+    share_setting(
+        ui,
+        "Resolution",
+        height_label(settings.share_height),
+        |ui| {
+            for choice in SHARE_HEIGHTS {
+                let chosen = settings.share_height == choice;
+                if ui.selectable_label(chosen, height_label(choice)).clicked() {
+                    settings.share_height = choice;
                 }
-            });
-        ComboBox::from_id_salt("share-fps")
-            .width(ui.available_width())
-            .selected_text(format!("{} fps", settings.share_fps))
-            .truncate()
-            .show_ui(ui, |ui| {
-                for fps in SHARE_RATES {
-                    let chosen = settings.share_fps == fps;
-                    if ui.selectable_label(chosen, format!("{fps} fps")).clicked() {
-                        settings.share_fps = fps;
-                    }
-                }
-            });
+            }
+        },
+    );
+    let rate_label = |fps: u32| format!("{fps} fps");
+    share_setting(ui, "Frame rate", rate_label(settings.share_fps), |ui| {
+        for fps in SHARE_RATES {
+            let chosen = settings.share_fps == fps;
+            if ui.selectable_label(chosen, rate_label(fps)).clicked() {
+                settings.share_fps = fps;
+            }
+        }
+    });
+    // Left to itself, the bitrate follows the size and frame rate. What it
+    // comes to is among the figures of the share.
+    let bitrate_label = |kbps: Option<u32>| match kbps {
+        None => "Automatic".to_owned(),
+        Some(kbps) if kbps % 1000 == 0 => format!("{} Mbps", kbps / 1000),
+        Some(kbps) => bitrate(Some(f64::from(kbps))),
+    };
+    share_setting(ui, "Bitrate", bitrate_label(settings.share_kbps), |ui| {
+        let choices = SHARE_MBPS.map(|mbps| Some(mbps * 1000));
+        for choice in [None].into_iter().chain(choices) {
+            let chosen = settings.share_kbps == choice;
+            if ui.selectable_label(chosen, bitrate_label(choice)).clicked() {
+                settings.share_kbps = choice;
+            }
+        }
     });
 
     // A codec chosen on another machine may not be one this one has.
     let mut codec = settings.share_codec();
-    let mut software = false;
-    match codecs.iter().find(|choice| choice.codec == codec) {
-        Some(choice) => software = choice.software,
-        None => {
-            if let Some(first) = codecs.first() {
-                codec = first.codec;
-                software = first.software;
-                settings.share_codec = codec.id().into();
+    if !codecs.iter().any(|choice| choice.codec == codec)
+        && let Some(first) = codecs.first()
+    {
+        codec = first.codec;
+        settings.share_codec = codec.id().into();
+    }
+    // The list says what would encode each codec, and the box says so when
+    // pointed at.
+    let picker = share_setting(ui, "Codec", codec.label().to_owned(), |ui| {
+        for choice in codecs {
+            let chosen = codec == choice.codec;
+            let text = format!(
+                "{} · {}",
+                choice.codec.label(),
+                engine_text(choice.encoder, choice.software)
+            );
+            if ui.selectable_label(chosen, text).clicked() {
+                settings.share_codec = choice.codec.id().into();
             }
         }
+    });
+    if let Some(choice) = codecs.iter().find(|choice| choice.codec == codec) {
+        let hint = if choice.software {
+            format!(
+                "{} is encoded by {} on the processor here, for want of a graphics \
+                 card that flowerchat can use for it. That takes longer, and may not \
+                 keep up with a large picture.",
+                codec.label(),
+                choice.encoder
+            )
+        } else {
+            format!(
+                "{} is encoded by {} on the graphics card.",
+                codec.label(),
+                choice.encoder
+            )
+        };
+        picker.on_hover_text(hint);
     }
-    // Left to itself, the bitrate follows the size and frame rate. What it
-    // comes to is among the figures above while sharing.
-    let automatic = || "Auto bitrate".to_owned();
-    let set_bitrate = |kbps: u32| match kbps % 1000 {
-        0 => format!("{} Mbps", kbps / 1000),
-        _ => bitrate(Some(f64::from(kbps))),
+    // What the machine plays, with the call itself left out.
+    if option(ui, settings.share_sound, Mark::Check, "With sound").clicked() {
+        settings.share_sound = !settings.share_sound;
+    }
+}
+
+/// Starts and stops sharing our own screen, across the width available.
+///
+/// How it is shared is set in the panel that asks what to share. While
+/// sharing there is no such panel, and where the desktop does the asking
+/// there never is one, so then a button beside this one opens the settings.
+fn share_button(
+    ui: &mut Ui,
+    room: &RoomModel,
+    env: &Env<'_>,
+    state: &mut UiState,
+    actions: &mut Vec<Action>,
+) {
+    let share = &room.me.share;
+    let settings_beside = match share {
+        OwnShare::NotSharing => env.desktop_asks,
+        OwnShare::Starting => false,
+        OwnShare::Sharing(_) => true,
     };
-    row(ui, theme::CONTROL_HEIGHT, |ui| {
+    state.share_settings_open &= settings_beside;
+    row(ui, BIG_BUTTON_HEIGHT, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let width = ui.available_width() - 6.0;
-        ComboBox::from_id_salt("share-bitrate")
-            .width((width * 0.6).floor())
-            .selected_text(settings.share_kbps.map_or_else(automatic, set_bitrate))
-            .truncate()
-            .show_ui(ui, |ui| {
-                let chosen = settings.share_kbps.is_none();
-                if ui.selectable_label(chosen, "Automatic bitrate").clicked() {
-                    settings.share_kbps = None;
+        let mut size = Vec2::new(ui.available_width(), BIG_BUTTON_HEIGHT);
+        if settings_beside {
+            size.x -= BIG_BUTTON_HEIGHT + ui.spacing().item_spacing.x;
+        }
+        match share {
+            OwnShare::NotSharing => {
+                let button = toggle(icon::MONITOR, "Share screen", false);
+                if ui.add_sized(size, button).clicked() {
+                    actions.push(Action::ShareScreen);
                 }
-                for kbps in SHARE_MBPS.map(|mbps| mbps * 1000) {
-                    let chosen = settings.share_kbps == Some(kbps);
-                    if ui.selectable_label(chosen, set_bitrate(kbps)).clicked() {
-                        settings.share_kbps = Some(kbps);
-                    }
+            }
+            OwnShare::Starting => {
+                let button = toggle(icon::MONITOR, "Choosing a screen…", false);
+                ui.add_enabled(false, |ui: &mut Ui| ui.add_sized(size, button));
+            }
+            OwnShare::Sharing(_) => {
+                let button = toggle(icon::MONITOR, "Stop sharing", true);
+                if ui.add_sized(size, button).clicked() {
+                    actions.push(Action::StopSharing);
                 }
-            });
-        // The list says what would encode each codec. The box itself is
-        // too narrow to, so it says so when pointed at.
-        let picker = ComboBox::from_id_salt("share-codec")
-            .width(ui.available_width())
-            .selected_text(codec.label())
-            .truncate()
-            .show_ui(ui, |ui| {
-                for choice in codecs {
-                    let chosen = codec == choice.codec;
-                    let text = format!(
-                        "{} · {}",
-                        choice.codec.label(),
-                        engine_text(choice.encoder, choice.software)
-                    );
-                    if ui.selectable_label(chosen, text).clicked() {
-                        settings.share_codec = choice.codec.id().into();
-                    }
-                }
-            });
-        let encoder = codecs.iter().find(|choice| choice.codec == codec);
-        if let Some(choice) = encoder {
-            let hint = if software {
-                format!(
-                    "{} is encoded by {} on the processor here, for want of a graphics \
-                     card that flowerchat can use for it. That takes longer, and may not \
-                     keep up with a large picture.",
-                    codec.label(),
-                    choice.encoder
-                )
-            } else {
-                format!(
-                    "{} is encoded by {} on the graphics card.",
-                    codec.label(),
-                    choice.encoder
-                )
-            };
-            picker.response.on_hover_text(hint);
+            }
+        }
+        if settings_beside {
+            share_settings_button(ui, room, env, state);
         }
     });
 }
 
-/// Starts and stops sharing our own screen, across the width available.
-fn share_button(ui: &mut Ui, share: &OwnShare, actions: &mut Vec<Action>) {
-    let size = Vec2::new(ui.available_width(), BIG_BUTTON_HEIGHT);
-    match share {
-        OwnShare::NotSharing => {
-            let button = toggle(icon::MONITOR, "Share screen", false);
-            if ui.add_sized(size, button).clicked() {
-                actions.push(Action::ShareScreen);
-            }
-        }
-        OwnShare::Starting => {
-            let button = toggle(icon::MONITOR, "Choosing a screen…", false);
-            ui.add_enabled(false, |ui: &mut Ui| ui.add_sized(size, button));
-        }
-        OwnShare::Sharing(_) => {
-            let button = toggle(icon::MONITOR, "Stop sharing", true);
-            if ui.add_sized(size, button).clicked() {
-                actions.push(Action::StopSharing);
-            }
-        }
+/// The button that opens the settings of a share in a card, and the card.
+/// It stays open while they are tried, with the figures of the share in
+/// sight beside it.
+fn share_settings_button(ui: &mut Ui, room: &RoomModel, env: &Env<'_>, state: &mut UiState) {
+    const LABEL: &str = "Sharing settings";
+    // From the font of the icons alone: the text font has a letter of its
+    // own in this place.
+    let glyph = RichText::new(icon::GEAR_SIX).font(FontId::new(ICON_SIZE, theme::icons()));
+    ui.spacing_mut().button_padding.x = 4.0;
+    let button = ui
+        .add_sized(Vec2::splat(BIG_BUTTON_HEIGHT), Button::new(glyph))
+        .on_hover_text(LABEL);
+    button.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, LABEL));
+    if button.clicked() {
+        state.share_settings_open = !state.share_settings_open;
+    }
+    // The lists of the boxes open over the card and count as outside of
+    // it. egui remembers one open list or card at a time, so whether this
+    // one is open is ours to remember, and to end.
+    let list_open = Popup::is_any_open(ui.ctx());
+    let settings = &mut state.settings;
+    let card = Popup::from_response(&button)
+        .open_bool(&mut state.share_settings_open)
+        .close_behavior(PopupCloseBehavior::IgnoreClicks)
+        .align(egui::RectAlign::RIGHT_END)
+        .gap(8.0)
+        .frame(popup_frame().inner_margin(Margin::symmetric(12, 10)))
+        .width(SHARE_SETTINGS_WIDTH)
+        .show(|ui| {
+            ui.set_width(SHARE_SETTINGS_WIDTH);
+            ui.label(strong(LABEL));
+            ui.add_space(4.0);
+            share_settings(ui, room, settings, env.codecs);
+        });
+    let left = card.is_some_and(|card| card.response.clicked_elsewhere());
+    if left && !list_open && !button.clicked() {
+        state.share_settings_open = false;
     }
 }
 
 /// Asks which screen or window to share, over the rest of the window.
-fn share_picker(ui: &mut Ui, choices: &Choices, actions: &mut Vec<Action>) {
+/// Its settings are under what there is to choose from.
+fn share_picker(
+    ui: &mut Ui,
+    room: &RoomModel,
+    choices: &Choices,
+    env: &Env<'_>,
+    settings: &mut Settings,
+    actions: &mut Vec<Action>,
+) {
     let window = ui.ctx().content_rect();
     let width = (window.width() - 48.0).min(PICKER_WIDTH);
     // Everything but the list of windows has a fixed height.
-    let fixed = 150.0 + CHOICE_HEIGHT * choices.screens.len() as f32;
+    let fixed = 340.0 + CHOICE_HEIGHT * choices.screens.len() as f32;
     let room_for_windows = (window.height() - fixed).max(CHOICE_HEIGHT * 3.0);
     let frame = Frame::new()
         .fill(theme::colors().panel)
@@ -2306,7 +2389,7 @@ fn share_picker(ui: &mut Ui, choices: &Choices, actions: &mut Vec<Action>) {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 2.0;
             row(ui, theme::CONTROL_HEIGHT, |ui| {
-                ui.label(strong("Share what?"));
+                ui.label(strong("Share screen"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Cancel").clicked() {
                         actions.push(Action::ShareNothing);
@@ -2334,6 +2417,9 @@ fn share_picker(ui: &mut Ui, choices: &Choices, actions: &mut Vec<Action>) {
                         }
                     }
                 });
+            ui.add_space(8.0);
+            ui.label(muted("Settings"));
+            share_settings(ui, room, settings, env.codecs);
         });
     // Escape, or a click beside the panel.
     if modal.should_close() {
@@ -2452,7 +2538,6 @@ fn chat(
     actions: &mut Vec<Action>,
     titled: bool,
 ) {
-    state.messages_seen = message_count(room);
     // The field takes the height its text needs, at the bottom, and the
     // messages get what is left above it. Each is given its place outright.
     CentralPanel::no_frame().show(ui, |ui| {
@@ -2464,12 +2549,7 @@ fn chat(
         // column whose width is the user's to set, and it would take a
         // wish for more room as a reason to grow.
         ui.allocate_rect(whole, Sense::hover());
-        let field = egui::UiBuilder::new()
-            .max_rect(below)
-            .layout(Layout::right_to_left(Align::Max));
-        let mut field = ui.new_child(field);
-        field.shrink_clip_rect(below);
-        composer(&mut field, room, state, actions, height);
+        composer(ui, below, room, env, state, actions);
         let mut messages = ui.new_child(egui::UiBuilder::new().max_rect(above));
         messages.shrink_clip_rect(above);
         {
@@ -2478,20 +2558,91 @@ fn chat(
                 ui.label(strong("Chat"));
                 ui.add_space(4.0);
             }
-            ScrollArea::vertical()
+            let shown = ScrollArea::vertical()
                 .id_salt("timeline")
                 .auto_shrink(false)
                 .stick_to_bottom(true)
+                .animated(false)
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 8.0;
-                    for (place, entry) in room.timeline.iter().enumerate() {
-                        ui.push_id(place, |ui| {
-                            timeline_entry(ui, entry, env, actions);
-                        });
+                    timeline_rows(ui, room, env, actions);
+                    if state.chat_to_end {
+                        ui.scroll_to_cursor(Some(Align::BOTTOM));
                     }
                 });
+            // What came in since the end was last in sight is new.
+            let end = shown.content_size.y - shown.inner_rect.height();
+            if shown.state.offset.y >= end - NEAR_THE_END {
+                state.messages_seen = message_count(room);
+                state.chat_to_end = false;
+            }
+            let new = unread(room, state);
+            if new > 0 && new_messages_button(ui, shown.inner_rect, new).clicked() {
+                state.chat_to_end = true;
+            }
         }
     });
+}
+
+/// How far from its end the chat still counts as being there.
+const NEAR_THE_END: f32 = 8.0;
+/// Between messages, and between those under one heading.
+const BETWEEN_MESSAGES: f32 = 8.0;
+const UNDER_ONE_HEADING: f32 = 3.0;
+
+/// The messages and what happened in the room, from the oldest down.
+fn timeline_rows(ui: &mut Ui, room: &RoomModel, env: &Env<'_>, actions: &mut Vec<Action>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (place, row) in timeline::rows(&room.timeline) {
+        if place > 0 {
+            let goes_on = matches!(row, Row::Entry { heading: false, .. });
+            ui.add_space(if goes_on {
+                UNDER_ONE_HEADING
+            } else {
+                BETWEEN_MESSAGES
+            });
+        }
+        ui.push_id(place, |ui| match row {
+            Row::Happened { time, text } => {
+                ui.label(muted(format!("{time} · {text}")));
+            }
+            Row::Entry { entry, heading } => timeline_entry(ui, entry, heading, env, actions),
+        });
+    }
+}
+
+/// The button that goes to the end of the chat, over the bottom of the
+/// messages in `within`, for when `new` ones came in below what is read.
+fn new_messages_button(ui: &mut Ui, within: Rect, new: usize) -> egui::Response {
+    let colors = theme::colors();
+    let format = |font_id| TextFormat {
+        font_id,
+        color: colors.on_accent,
+        valign: Align::Center,
+        ..Default::default()
+    };
+    let mut label = LayoutJob::default();
+    let words = FontId::new(theme::SMALL, theme::semibold());
+    label.append(&format!("{new} new"), 0.0, format(words));
+    let arrow = FontId::new(theme::BODY, theme::icons());
+    label.append(icon::ARROW_DOWN, 5.0, format(arrow));
+    let text = ui.painter().layout_job(label);
+    let size = Vec2::new(text.size().x + 24.0, 26.0);
+    let center = within.center_bottom() - Vec2::new(0.0, size.y / 2.0 + 6.0);
+    let spot = Rect::from_center_size(center, size);
+    let button = ui.interact(spot, ui.id().with("new-messages"), Sense::click());
+    button.widget_info(|| {
+        let label = format!("Go to {new} new messages");
+        WidgetInfo::labeled(WidgetType::Button, true, label)
+    });
+    let radius = CornerRadius::same((size.y / 2.0) as u8);
+    let painter = ui.painter();
+    painter.rect_filled(spot, radius, colors.accent);
+    if button.hovered() || button.has_focus() {
+        let ring = Stroke::new(1.5, colors.on_accent);
+        painter.rect_stroke(spot.shrink(1.0), radius, ring, StrokeKind::Inside);
+    }
+    painter.galley(spot.center() - text.size() / 2.0, text, colors.on_accent);
+    button.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// What the field for writing a message is known by.
@@ -2508,16 +2659,20 @@ fn draft_height(ui: &Ui) -> f32 {
         .clamp(theme::CONTROL_HEIGHT, DRAFT_HEIGHT)
 }
 
-/// Where a message is written: the button that attaches files, the field,
-/// which grows with what is typed into it, and the button that sends.
-/// Enter sends too, and Shift with Enter starts a new line.
+/// Where a message is written, in `within`: the button that attaches files,
+/// the one that shows how to write, the field, which grows with what is
+/// typed into it, and the button that sends. Enter sends too, and Shift
+/// with Enter starts a new line.
 fn composer(
     ui: &mut Ui,
+    within: Rect,
     room: &RoomModel,
+    env: &Env<'_>,
     state: &mut UiState,
     actions: &mut Vec<Action>,
-    height: f32,
 ) {
+    const GAP: f32 = 6.0;
+    const SEND_WIDTH: f32 = 54.0;
     let id = draft_id();
     let typing = ui.memory(|memory| memory.has_focus(id));
     let shift = ui.input(|input| input.modifiers.shift);
@@ -2525,51 +2680,125 @@ fn composer(
     let entered = typing
         && !shift
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let button = Vec2::splat(theme::CONTROL_HEIGHT);
+
+    // The buttons stay at the bottom while the field grows.
+    let beside = |left: f32, width: f32| {
+        Rect::from_min_max(
+            egui::pos2(left, within.bottom() - theme::CONTROL_HEIGHT),
+            egui::pos2(left + width, within.bottom()),
+        )
+    };
+    let glyph = |glyph: &str| {
+        let button = Button::new(RichText::new(glyph).size(ICON_SIZE));
+        button.min_size(Vec2::splat(theme::CONTROL_HEIGHT))
+    };
     {
-        let send = ui
-            .add(Button::new("Send").min_size(Vec2::new(0.0, button.y)))
-            .clicked();
-        let width = ui.available_width() - button.x - ui.spacing().item_spacing.x;
-        ui.allocate_ui_with_layout(
-            Vec2::new(width, height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                let field = ScrollArea::vertical()
-                    .id_salt("draft")
-                    .max_height(height)
-                    .show(ui, |ui| {
-                        ui.add(
-                            TextEdit::multiline(&mut state.chat_draft)
-                                .id(id)
-                                .hint_text(format!("Message {}", room.room))
-                                .desired_rows(1)
-                                .desired_width(f32::INFINITY)
-                                .margin(Margin::symmetric(8, 5)),
-                        );
-                    });
-                let wanted = field.content_size.y.clamp(button.y, DRAFT_HEIGHT);
-                if (wanted - height).abs() > 0.5 {
-                    ui.data_mut(|data| data.insert_temp(id.with("height"), wanted));
-                    ui.ctx().request_repaint();
-                }
-            },
-        );
-        let glyph = RichText::new(icon::PAPERCLIP).size(ICON_SIZE);
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(within));
+        ui.spacing_mut().button_padding.x = 4.0;
+        let mut left = within.left();
         let attach = ui
-            .add(Button::new(glyph).min_size(button))
+            .put(beside(left, theme::CONTROL_HEIGHT), glyph(icon::PAPERCLIP))
             .on_hover_text("Share files with the room. They can be dropped on the window too.");
         attach.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Attach files"));
         if attach.clicked() {
             actions.push(Action::AttachFiles);
         }
-        let text = state.chat_draft.trim();
-        if (send || entered) && !text.is_empty() {
-            actions.push(Action::SendChat(text.to_owned()));
-            state.chat_draft.clear();
-            ui.memory_mut(|memory| memory.request_focus(id));
-        }
+        left += theme::CONTROL_HEIGHT + GAP;
+        let help = ui
+            .put(beside(left, theme::CONTROL_HEIGHT), glyph(icon::QUESTION))
+            .on_hover_text(WRITING);
+        help.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, WRITING));
+        how_to_write(&help, env);
     }
+    let before = 2.0 * (theme::CONTROL_HEIGHT + GAP);
+    let send_at = beside(within.right() - SEND_WIDTH, SEND_WIDTH);
+    let field_at = Rect::from_min_max(
+        within.left_top() + Vec2::new(before, 0.0),
+        egui::pos2(send_at.left() - GAP, within.bottom()),
+    );
+    let mut field = ui.new_child(egui::UiBuilder::new().max_rect(field_at));
+    field.shrink_clip_rect(field_at);
+    let height = within.height();
+    let written = ScrollArea::vertical()
+        .id_salt("draft")
+        .max_height(height)
+        .show(&mut field, |ui| {
+            ui.add(
+                TextEdit::multiline(&mut state.chat_draft)
+                    .id(id)
+                    .hint_text(format!("Message {}", room.room))
+                    .desired_rows(1)
+                    .desired_width(f32::INFINITY)
+                    .min_size(Vec2::new(0.0, theme::CONTROL_HEIGHT))
+                    .margin(Margin::symmetric(8, 5)),
+            );
+        });
+    let wanted = written
+        .content_size
+        .y
+        .clamp(theme::CONTROL_HEIGHT, DRAFT_HEIGHT);
+    if (wanted - height).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(id.with("height"), wanted));
+        ui.ctx().request_repaint();
+    }
+    let send = ui.put(send_at, Button::new("Send")).clicked();
+    let text = state.chat_draft.trim();
+    if (send || entered) && !text.is_empty() {
+        actions.push(Action::SendChat(text.to_owned()));
+        state.chat_draft.clear();
+        // To what was just written, also from further up.
+        state.chat_to_end = true;
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// What the card that shows how to write is called.
+const WRITING: &str = "Formatting";
+
+/// The card that shows how a message is written: on the left what to type,
+/// and on the right what becomes of it, drawn as the chat draws it.
+fn how_to_write(button: &egui::Response, env: &Env<'_>) {
+    const EXAMPLES: [&str; 7] = [
+        "**bold** *italic* ~~struck~~",
+        "`code`",
+        "```python\nprint(\"hi\")\n```",
+        "> a quote",
+        "- a list",
+        "LaTeX: $\\frac{a}{b}$",
+        "Typst: $a/b$",
+    ];
+    // A card stretches its lines to its width, which text is not to be.
+    let plain = |ui: &mut Ui, text: RichText| {
+        ui.with_layout(Layout::top_down(Align::Min), |ui| ui.label(text));
+    };
+    let window = button.ctx.content_rect().width();
+    let width = WRITING_WIDTH.min(window - 48.0);
+    Popup::menu(button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::TOP_START)
+        .gap(8.0)
+        .frame(popup_frame().inner_margin(Margin::symmetric(12, 10)))
+        .width(width)
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(strong(WRITING));
+            for (place, example) in EXAMPLES.iter().enumerate() {
+                ui.push_id(place, |ui| {
+                    ui.columns(2, |columns| {
+                        let typed = RichText::new(*example)
+                            .monospace()
+                            .size(theme::SMALL)
+                            .color(theme::colors().muted);
+                        plain(&mut columns[0], typed);
+                        markdown::draw(&mut columns[1], example, env.thumbs);
+                    });
+                });
+            }
+            let more = "$$ at both ends puts a formula on a line of its own. \
+                        Shift+Enter starts a new line.";
+            plain(ui, muted(more));
+        });
 }
 
 /// Says, over the whole window, what dropping the files held over it does.
@@ -2598,8 +2827,19 @@ fn drop_hint(ui: &Ui, room: &str) {
     );
 }
 
-fn timeline_entry(ui: &mut Ui, entry: &Entry, env: &Env<'_>, actions: &mut Vec<Action>) {
+/// One message, file or notice. Without a `heading` it goes on under the
+/// one before it.
+fn timeline_entry(
+    ui: &mut Ui,
+    entry: &Entry,
+    heading: bool,
+    env: &Env<'_>,
+    actions: &mut Vec<Action>,
+) {
     let head = |ui: &mut Ui, from: &str| {
+        if !heading {
+            return;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(strong(from));
@@ -2611,10 +2851,12 @@ fn timeline_entry(ui: &mut Ui, entry: &Entry, env: &Env<'_>, actions: &mut Vec<A
         });
     };
     match &entry.kind {
-        EntryKind::Event(text) => {
+        // Told in rows of their own.
+        EntryKind::Event(_) => {}
+        EntryKind::Notice(text) => {
             ui.label(muted(format!("{} · {text}", entry.time)));
         }
-        EntryKind::Message { from, text } => {
+        EntryKind::Message { from, text, .. } => {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 head(ui, from);
@@ -2901,11 +3143,17 @@ fn headcount(room: &RoomModel) -> String {
 fn message_count(room: &RoomModel) -> usize {
     room.timeline
         .iter()
-        .filter(|entry| !matches!(entry.kind, EntryKind::Event(_)))
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                EntryKind::Message { .. } | EntryKind::File { .. }
+            )
+        })
         .count()
 }
 
-/// How many chat messages have arrived since the chat was last on screen.
+/// How many chat messages have arrived since the end of the chat was last
+/// on screen.
 fn unread(room: &RoomModel, state: &UiState) -> usize {
     message_count(room).saturating_sub(state.messages_seen)
 }

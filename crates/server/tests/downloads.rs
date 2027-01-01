@@ -306,6 +306,109 @@ async fn the_page_and_its_parts_are_served() {
     }
 }
 
+/// What reads math written the way Typst has it is served, and is asked
+/// for again on every load like the page's script.
+#[tokio::test]
+async fn what_reads_typst_is_served() {
+    let server = start_server(None).await;
+    for (path, kind, has) in [
+        ("/typst.js", "text/javascript", "function toLatex"),
+        ("/typst-symbols.txt", "text/plain", "\nalpha \\alpha\n"),
+    ] {
+        let reply = client()
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK, "{path}");
+        let content_type = reply.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(content_type.starts_with(kind), "{path}: {content_type}");
+        assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-cache", "{path}");
+        assert!(reply.text().await.unwrap().contains(has), "{path}");
+    }
+}
+
+/// What draws formulas and colours code is served from here, by the
+/// addresses the page's script asks for it at, and may be kept for good.
+#[tokio::test]
+async fn what_the_page_uses_of_others_is_served() {
+    let server = start_server(None).await;
+    let script = client()
+        .get(format!("{server}/app.js"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let folder = |name: &str| {
+        let start = format!("const {name} = '");
+        let from = script
+            .find(&start)
+            .unwrap_or_else(|| panic!("{name} in the script"))
+            + start.len();
+        let rest = &script[from..];
+        rest[..rest.find('\'').unwrap()].to_owned()
+    };
+    let (katex, highlight) = (folder("KATEX"), folder("HIGHLIGHT"));
+    for (path, kind) in [
+        (format!("{katex}/katex.min.js"), "text/javascript"),
+        (format!("{katex}/katex.min.css"), "text/css"),
+        (
+            format!("{katex}/fonts/KaTeX_Main-Regular.woff2"),
+            "font/woff2",
+        ),
+        (format!("{katex}/LICENSE"), "text/plain"),
+        (format!("{highlight}/highlight.min.js"), "text/javascript"),
+        (format!("{highlight}/LICENSE"), "text/plain"),
+    ] {
+        let reply = client()
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK, "{path}");
+        let content_type = reply.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        assert!(content_type.starts_with(kind), "{path}: {content_type}");
+        let kept = reply.headers()[header::CACHE_CONTROL].to_str().unwrap();
+        assert!(kept.contains("immutable"), "{path}: {kept}");
+        assert!(!reply.bytes().await.unwrap().is_empty(), "{path} is empty");
+    }
+    // Every font the style sheet asks for is there.
+    let style = client()
+        .get(format!("{server}{katex}/katex.min.css"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let fonts: Vec<&str> = style
+        .split("url(")
+        .skip(1)
+        .map(|rest| &rest[..rest.find(')').unwrap()])
+        .filter(|font| font.ends_with(".woff2"))
+        .collect();
+    assert!(fonts.len() >= 20, "{fonts:?}");
+    for font in fonts {
+        let path = format!("{katex}/{font}");
+        let reply = client()
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK, "{path}");
+    }
+    for path in ["/vendor/", "/vendor/nothing.js", "/vendor/app.js"] {
+        let reply = client()
+            .get(format!("{server}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 /// A cache in front of the server may keep the script and the style sheet
 /// for hours. The page asks for them by addresses that change with them.
 #[tokio::test]

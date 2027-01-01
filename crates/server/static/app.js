@@ -570,18 +570,18 @@ function onServerMessage(msg) {
     case 'welcome':
       call.myId = msg.id;
       call.iceServers = msg.iceServers || [];
-      enterRoom();
+      enterRoom(msg.peers.map((peer) => peer.name));
       for (const peer of msg.peers) addPeer(peer.id, peer.name);
       render();
       break;
     case 'peer-joined':
-      log(`${msg.name} joined, connecting`);
+      happened({ who: msg.name, what: 'arrived' });
       addPeer(msg.id, msg.name);
       render();
       break;
     case 'peer-left': {
       const peer = call.peers.get(msg.id);
-      if (peer) log(`${peer.name} left`);
+      if (peer) happened({ who: peer.name, what: 'left' });
       removePeer(msg.id);
       render();
       break;
@@ -595,7 +595,8 @@ function onServerMessage(msg) {
   }
 }
 
-function enterRoom() {
+/** Shows the room we have come into, where the people named `with` are already. */
+function enterRoom(withThem) {
   call.joined = true;
   call.joinedAt = Date.now();
   call.deafened = false;
@@ -608,11 +609,15 @@ function enterRoom() {
   $('fact-server').textContent = location.host;
   $('fact-server').title = location.host;
   $('timeline').replaceChildren();
+  line = null;
+  heading = null;
   unread = 0;
+  below = 0;
+  renderBelow();
   setTab('people');
   // The address now leads back to this room.
   history.replaceState(null, '', `?room=${encodeURIComponent(call.room)}`);
-  log(`You joined ${call.room}`);
+  happened({ room: call.room, with: withThem });
   renderMic();
   renderRooms();
 }
@@ -656,7 +661,6 @@ function addPeer(id, name) {
     ignoreOffer: false,
     state: 'connecting',
     muted: false,
-    heardStatus: false,
     sharing: null,
     level: null,
     lastLoud: 0,
@@ -788,12 +792,8 @@ function onConnectionState(peer) {
   const state = peer.pc.connectionState;
   if (state === peer.state) return;
   peer.state = state;
-  const what = {
-    connected: 'connected',
-    disconnected: 'lost connection',
-    failed: 'could not be reached',
-  }[state];
-  if (what) log(`${peer.name} ${what}`);
+  const what = { connected: 'connected', disconnected: 'lost', failed: 'unreachable' }[state];
+  if (what) happened({ who: peer.name, what });
   // Whoever offered tries again on other paths.
   if (state === 'failed' && peer.weOffer) peer.pc.restartIce();
   render();
@@ -807,20 +807,17 @@ function onControl(peer, data) {
     return;
   }
   if (typeof msg.muted === 'boolean') {
-    // The first word on a connection is only how things are, not news.
-    if (peer.heardStatus && peer.muted !== msg.muted) {
-      log(`${peer.name} ${msg.muted ? 'muted' : 'unmuted'}`);
-    }
-    peer.heardStatus = true;
+    // The list of people shows it. In the timeline a line for each time
+    // someone mutes would come between what is said.
     peer.muted = msg.muted;
   }
   if (typeof msg.chat === 'string') {
-    say(peer.name, msg.chat.slice(0, MAX_CHAT_CHARS));
+    say(peer.name, msg.chat.slice(0, MAX_CHAT_CHARS), peer.id);
   }
   if ('sharing' in msg) {
     const sharing = msg.sharing && typeof msg.sharing === 'object' ? msg.sharing : null;
-    if (sharing && !peer.sharing) log(`${peer.name} started sharing a screen`);
-    if (!sharing && peer.sharing) log(`${peer.name} stopped sharing`);
+    if (sharing && !peer.sharing) happened({ text: `${peer.name} started sharing a screen` });
+    if (!sharing && peer.sharing) happened({ text: `${peer.name} stopped sharing` });
     peer.sharing = sharing;
   }
   if ('file' in msg) onOffer(peer, msg.file);
@@ -911,51 +908,182 @@ function icon(name) {
 // The timeline: chat, and what happens in the room.
 
 let unread = 0;
+/** How many messages came in below what is being read. */
+let below = 0;
+/** For how many minutes a heading, or a line about the room, holds. */
+const HOLDS_FOR = 5;
+/** The line about the room that is still being added to, if any. */
+let line = null;
+/** Whose heading the last message is under, and since when, if any. */
+let heading = null;
 
 function clock() {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
+/** Whether what began at `since` still holds at `now`, both as the clock shows them. Past midnight it begins again. */
+function holds(since, now) {
+  const minutes = (time) => {
+    const [hours, rest] = time.split(':').map(Number);
+    return hours * 60 + rest;
+  };
+  return (minutes(now) + 1440 - minutes(since)) % 1440 < HOLDS_FOR;
+}
+
+/** "alex", "alex and sam", "alex, sam and jo". */
+function names(list) {
+  return list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
+}
+
+/**
+ * One line for all of `run`, which happened in this order, as the app has
+ * it in its timeline.rs. Each is one of `{ room, with }` for our coming
+ * into the room, `{ who, what }`, and `{ text }` for anything else.
+ */
+function told(run) {
+  const WHAT = {
+    arrived: 'joined, connecting',
+    joined: 'joined',
+    connected: 'connected',
+    lost: 'lost connection',
+    unreachable: 'could not be reached',
+    left: 'left',
+  };
+  const pieces = [];
+  for (const { ...piece } of run) {
+    if (piece.what === 'connected') {
+      // That the connection came about is what one expects of someone who
+      // was just said to be here.
+      const last = pieces.findLast((one) => (one.with ? one.with.includes(piece.who) : one.who === piece.who));
+      if (last && last.with) continue;
+      if (last && last.what === 'arrived') {
+        last.what = 'joined';
+        continue;
+      }
+    }
+    pieces.push(piece);
+  }
+  const lines = [];
+  for (let at = 0; at < pieces.length; at++) {
+    const piece = pieces[at];
+    if (piece.with) {
+      lines.push(`You joined ${piece.room}${piece.with.length ? `, with ${names(piece.with)}` : ''}`);
+    } else if (piece.what) {
+      const who = [piece.who];
+      while (at + 1 < pieces.length && pieces[at + 1].what === piece.what) who.push(pieces[++at].who);
+      lines.push(`${names(who)} ${WHAT[piece.what]}`);
+    } else {
+      lines.push(piece.text);
+    }
+  }
+  return lines.join(' · ');
+}
+
+/** How far the chat is scrolled from its end. */
+function fromEnd() {
+  const timeline = $('timeline');
+  return timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight;
+}
+
+function toEnd() {
+  $('timeline').scrollTop = $('timeline').scrollHeight;
+}
+
 function append(entry) {
   const timeline = $('timeline');
-  const atBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 40;
+  const atBottom = fromEnd() < 40;
   timeline.append(entry);
-  while (timeline.childElementCount > MAX_TIMELINE) timeline.firstElementChild.remove();
-  if (atBottom) timeline.scrollTop = timeline.scrollHeight;
+  while (timeline.childElementCount > MAX_TIMELINE) {
+    const first = timeline.firstElementChild;
+    // What went on under the heading of the oldest message gets it.
+    const next = first.nextElementSibling;
+    const head = first.querySelector(':scope > .head');
+    if (head && next.classList.contains('goes-on')) {
+      next.prepend(head);
+      next.classList.remove('goes-on');
+    }
+    first.remove();
+  }
+  if (atBottom) toEnd();
 }
 
+/** Puts something that happened in the room in the timeline: in the line before it, if that is about the room too. */
+function happened(what) {
+  const now = clock();
+  if (line && holds(line.since, now)) {
+    line.run.push(what);
+    atEndOver(() => { line.entry.textContent = `${line.since} · ${told(line.run)}`; });
+    return;
+  }
+  const entry = el('div', 'event');
+  entry.textContent = `${now} · ${told([what])}`;
+  append(entry);
+  line = { entry, since: now, run: [what] };
+  heading = null;
+}
+
+/** Says something on a line of its own: that something went wrong, mostly. */
 function log(text) {
-  const entry = document.createElement('div');
-  entry.className = 'event';
+  const entry = el('div', 'event');
   entry.textContent = `${clock()} · ${text}`;
   append(entry);
+  line = null;
+  heading = null;
 }
 
-/** Puts what `from` wrote or shared, as `body`, in the timeline. */
-function post(from, mine, body) {
-  const entry = document.createElement('div');
-  entry.className = mine ? 'message mine' : 'message';
-  const head = document.createElement('div');
-  const who = document.createElement('span');
-  who.className = 'from';
-  who.textContent = from;
-  const time = document.createElement('span');
-  time.className = 'time';
-  time.textContent = clock();
-  head.append(who, time);
-  entry.append(head, body);
+/** Puts what `from` wrote or shared, as `body`, in the timeline. `by` is their id, and null for ourselves. */
+function post(from, by, body) {
+  const now = clock();
+  const goesOn = heading !== null && heading.from === from && heading.by === by && holds(heading.since, now);
+  const entry = el('div', 'message');
+  entry.classList.toggle('mine', by === null);
+  entry.classList.toggle('goes-on', goesOn);
+  if (!goesOn) {
+    const head = el('div', 'head');
+    const who = el('span', 'from');
+    who.textContent = from;
+    const time = el('span', 'time');
+    time.textContent = now;
+    head.append(who, time);
+    entry.append(head);
+    heading = { from, by, since: now };
+  }
+  line = null;
+  entry.append(body);
   append(entry);
-  if (!mine && (!chatShown() || document.hidden)) {
+  if (by === null) {
+    // To what we just wrote, also from further up.
+    toEnd();
+    return;
+  }
+  if (chatShown() && fromEnd() >= 40) {
+    below++;
+    renderBelow();
+  }
+  if (!chatShown() || document.hidden) {
     unread++;
     renderUnread();
   }
 }
 
-function say(from, text, mine = false) {
+/** The button that goes to what came in below what is being read. */
+function renderBelow() {
+  $('below').hidden = below === 0;
+  $('below').textContent = `${below} new ↓`;
+}
+
+$('below').addEventListener('click', toEnd);
+$('timeline').addEventListener('scroll', () => {
+  if (!below || fromEnd() >= 8) return;
+  below = 0;
+  renderBelow();
+});
+
+function say(from, text, by = null) {
   const body = document.createElement('div');
   body.className = 'text';
   body.append(markdown(text));
-  post(from, mine, body);
+  post(from, by, body);
 }
 
 /** Whether the chat can be seen: always in a wide window, on its tab otherwise. */
@@ -980,7 +1108,7 @@ $('composer').addEventListener('submit', (event) => {
   const text = $('message').value.trim().slice(0, MAX_CHAT_CHARS);
   if (!text) return;
   const sent = broadcast({ chat: text });
-  say(call.myName, text, true);
+  say(call.myName, text);
   if (sent === 0) log(call.peers.size ? 'Nobody is connected yet, so nobody got that' : 'Nobody else is here to read that');
   $('message').value = '';
   fitMessage();
@@ -999,6 +1127,48 @@ $('message').addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
   event.preventDefault();
   $('composer').requestSubmit();
+});
+
+// How a message is written: on the left what to type, and on the right
+// what becomes of it, drawn as the chat draws it. Closed by a click
+// elsewhere, and by Escape.
+const EXAMPLES = [
+  '**bold** *italic* ~~struck~~',
+  '`code`',
+  '```python\nprint("hi")\n```',
+  '> a quote',
+  '- a list',
+  'LaTeX: $\\frac{a}{b}$',
+  'Typst: $a/b$',
+];
+
+function showWriting(open) {
+  const card = $('writing');
+  // Drawn the first time it is opened, since the formulas in it take
+  // fetching what draws them.
+  if (open && !card.querySelector('.text')) {
+    const rows = $('writing-examples');
+    for (const example of EXAMPLES) {
+      const typed = el('code');
+      typed.textContent = example;
+      const drawn = el('div', 'text');
+      drawn.append(markdown(example));
+      rows.append(typed, drawn);
+    }
+  }
+  card.hidden = !open;
+  $('how-to-write').setAttribute('aria-expanded', String(open));
+}
+
+$('how-to-write').addEventListener('click', () => showWriting($('writing').hidden));
+document.addEventListener('pointerdown', (event) => {
+  if (!$('writing').hidden && !event.target.closest('#writing, #how-to-write')) showWriting(false);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !$('writing').hidden) {
+    showWriting(false);
+    $('how-to-write').focus();
+  }
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -1106,6 +1276,15 @@ function inline(text, into, inLink = false) {
     const rest = text.slice(at);
     let match;
 
+    if (!inLink && (char === '$' || (char === '\\' && (next === '(' || next === '[')))) {
+      const math = mathAt(text, at);
+      if (math) {
+        flush();
+        into.append(formula(math.tex, math.display, math.latex));
+        at += math.length;
+        continue;
+      }
+    }
     if (char === '\\' && PUNCTUATION.test(next)) {
       plain += next;
       at += 2;
@@ -1187,6 +1366,281 @@ function inline(text, into, inLink = false) {
   flush();
 }
 
+// ---------------------------------------------------------------------------
+// Math. A formula is written between dollar signs, `$x^2$` in a line of
+// text and `$$x^2$$` on a line of its own, or the way LaTeX has it,
+// between `\(` and `\)` and between `\[` and `\]`. What counts as one
+// is what counts in the app, where pulldown-cmark reads it: the dollar
+// sign that opens is followed by something, the one that closes follows
+// something, and the braces between them pair up. And as there, a formula
+// in a line of text stands apart, with no letter or digit right before it
+// or right after: a dollar sign is more often money, or the name of a
+// variable in a shell.
+//
+// Between dollar signs it may be LaTeX or Typst, and `typst.js` tells
+// which and turns Typst into LaTeX. Typst has its own way of writing a
+// formula on lines of its own, with a space inside each dollar sign as in
+// `$ x^2 $`, and that is read too where it is all there is on its lines.
+//
+// KaTeX draws it, and is fetched when the first formula turns up, as is
+// what reads Typst. Until then, and if it cannot be typeset, the formula
+// is shown as written.
+
+/** The longest formula that is typeset, as in the app. */
+const LONGEST_FORMULA = 4000;
+
+/** Where what closes the math opened before `from` begins in `rest`, or -1. */
+function closesMath(rest, from, display) {
+  let depth = 0;
+  for (let at = from; at < rest.length; at++) {
+    const char = rest[at];
+    if (char === '\\') at++;
+    else if (char === '{') depth++;
+    else if (char === '}') {
+      if (--depth < 0) return -1;
+    } else if (char === '$' && depth === 0) {
+      return !display || rest[at + 1] === '$' ? at : -1;
+    } else if (char === '\n' && /^[ \t]*\n/.test(rest.slice(at + 1))) {
+      return -1;
+    }
+  }
+  return -1;
+}
+
+/** Whether neither a letter nor a digit touches `text` from `start` to `end`. */
+function standsApart(text, start, end) {
+  const word = (char) => /[\p{L}\p{N}]/u.test(char || '');
+  return !word(text[start - 1]) && !word(text[end]);
+}
+
+/** The formula that `text` has at `at`, if it has one there. */
+function mathAt(text, at) {
+  const rest = text.slice(at);
+  const latex = /^\\\(([\s\S]*?)\\\)|^\\\[([\s\S]*?)\\\]/.exec(rest);
+  if (latex) {
+    const display = latex[2] !== undefined;
+    const inner = display ? latex[2] : latex[1];
+    const tex = inner.trim();
+    if (!tex || tex.includes('$') || /\n[ \t]*\n/.test(inner)) return null;
+    if (!display && !standsApart(text, at, at + latex[0].length)) return null;
+    // Written with dollar signs it has to be a formula too.
+    if (closesMath(`${tex}$`, 0, false) !== tex.length) return null;
+    // Between these it is LaTeX, whatever it looks like.
+    return { tex, display, length: latex[0].length, latex: true };
+  }
+  if (rest[0] !== '$') return null;
+  if (rest[1] === '$') {
+    const end = closesMath(rest, 2, true);
+    if (end === -1 || !rest.slice(2, end).trim()) return null;
+    return { tex: rest.slice(2, end), display: true, length: end + 2 };
+  }
+  if (!rest[1] || /\s/.test(rest[1])) return null;
+  const end = closesMath(rest, 1, false);
+  if (end === -1 || /\s/.test(rest[end - 1])) return null;
+  if (!standsApart(text, at, at + end + 1)) return null;
+  return { tex: rest.slice(1, end), display: false, length: end + 1 };
+}
+
+/** Whether `text` opens math that it does not close. */
+function leavesMathOpen(text) {
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    const next = text[at + 1];
+    let match;
+    if (char === '`' && (match = CODE.exec(text.slice(at)))) {
+      at += match[0].length - 1;
+    } else if (char === '$' || (char === '\\' && (next === '(' || next === '['))) {
+      const math = mathAt(text, at);
+      if (math) at += math.length - 1;
+      else if (char === '\\' || (next && !/\s/.test(next))) return true;
+    } else if (char === '\\') {
+      at++;
+    }
+  }
+  return false;
+}
+
+/** Fetches a script of ours, once. */
+function fetchScript(path) {
+  return new Promise((resolve, reject) => {
+    const script = el('script');
+    script.src = path;
+    script.addEventListener('load', resolve);
+    script.addEventListener('error', () => reject(new Error(`${path} could not be fetched`)));
+    document.head.append(script);
+  });
+}
+
+const KATEX = '/vendor/katex-0.19.6';
+let katexFetched;
+
+/** KaTeX, fetched the first time it is asked for. */
+function fetchKatex() {
+  if (!katexFetched) {
+    const style = el('link');
+    style.rel = 'stylesheet';
+    style.href = `${KATEX}/katex.min.css`;
+    document.head.append(style);
+    katexFetched = fetchScript(`${KATEX}/katex.min.js`);
+  }
+  return katexFetched;
+}
+
+/** Keeps the chat at its end, if it was there, over a change that makes it taller. */
+function atEndOver(change) {
+  const timeline = $('timeline');
+  const atEnd = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight < 80;
+  change();
+  if (atEnd) timeline.scrollTop = timeline.scrollHeight;
+}
+
+/** The page's own files are asked for by addresses that change with them, as its script was. */
+const VERSION = document.currentScript ? new URL(document.currentScript.src).search : '';
+let typstFetched;
+
+/** What reads Typst, fetched the first time it is asked for: the names Typst has for symbols. */
+function fetchTypst() {
+  typstFetched ||= Promise.all([
+    fetchScript(`/typst.js${VERSION}`),
+    fetch(`/typst-symbols.txt${VERSION}`).then((response) => {
+      if (!response.ok) throw new Error('The names of the symbols could not be fetched');
+      return response.text();
+    }),
+  ]).then(([, written]) => typst.readSymbols(written));
+  return typstFetched;
+}
+
+/**
+ * The formula written the way Typst has one on lines of its own that
+ * begins on line `at` of `lines`, as one between two dollar signs at each
+ * end, and the line it ends on. Null if there is none. `goesOn` says
+ * whether a line is still part of the paragraph.
+ */
+function linesOfTypst(lines, at, goesOn) {
+  const opening = lines[at].trim();
+  if (opening !== '$' && !opening.startsWith('$ ')) return null;
+  let whole = '';
+  for (let last = at; last === at || goesOn(last); last++) {
+    const closing = lines[last].trim();
+    if (last > at) whole += '\n';
+    whole += lines[last];
+    // The dollar sign that closes is another than the one that opened.
+    const closes = last > at ? closing === '$' || closing.endsWith(' $') : closing.endsWith(' $') && closing.length > 2;
+    if (closes) {
+      const inner = whole.trim().slice(1, -1).trim();
+      if (!inner || inner.includes('$') || closesMath(`${inner}$`, 0, false) !== inner.length) return null;
+      return { math: `$$${inner}$$`, last };
+    }
+  }
+  return null;
+}
+
+/**
+ * A formula: as it was written, until KaTeX has drawn it. `latex` says
+ * that it is LaTeX for sure. Otherwise it is Typst unless it looks like
+ * LaTeX.
+ */
+function formula(tex, display, latex = false) {
+  const shown = el('span', display ? 'math display' : 'math');
+  const written = el('code');
+  written.textContent = display ? `$$${tex}$$` : `$${tex}$`;
+  shown.append(written);
+  if (tex.length > LONGEST_FORMULA) return shown;
+  Promise.all([fetchKatex(), latex ? null : fetchTypst()]).then(([, symbols]) => {
+    const drawn = el('span');
+    try {
+      const asLatex = symbols && !typst.looksLikeLatex(tex) ? typst.toLatex(tex, symbols) : tex;
+      if (asLatex.length > LONGEST_FORMULA) throw new Error('it is too long');
+      // The formula is somebody else's to write: nothing in it may
+      // lead anywhere or fetch anything, and it is held to a size.
+      window.katex.render(asLatex, drawn, {
+        displayMode: display,
+        throwOnError: true,
+        trust: false,
+        strict: 'ignore',
+        maxSize: 50,
+        maxExpand: 500,
+      });
+    } catch (error) {
+      const why = el('span', 'why');
+      why.textContent = `Not shown as math: ${notMath(error)}`;
+      // Under the text the formula is in, and not in the middle of it.
+      const under = (!display && shown.closest('p, .md-heading')) || shown;
+      const said = under.lastElementChild;
+      if (said && said.className === 'why' && said.textContent === why.textContent) return;
+      atEndOver(() => under.append(why));
+      return;
+    }
+    shown.title = tex;
+    atEndOver(() => shown.replaceChildren(drawn));
+  }, () => {});
+  return shown;
+}
+
+/** Why KaTeX turned a formula down, in fewer of its own words. */
+function notMath(error) {
+  const message = error.rawMessage || error.message;
+  const unknown = /^Undefined control sequence: (.+)$/.exec(message);
+  return unknown ? `${unknown[1]} is not a command` : message;
+}
+
+// ---------------------------------------------------------------------------
+// Code in colours. The word after the three backticks that open code
+// says what language it is in. highlight.js reads it, and is fetched when
+// the first such code turns up. What it makes of the code is HTML, which
+// is read apart from the page and built again here, piece by piece, as
+// everything else in a message is.
+
+const HIGHLIGHT = '/vendor/highlight-11.13.0';
+/** The longest code that is coloured, as in the app. */
+const LONGEST_COLOURED = 20000;
+let highlightFetched;
+
+function fetchHighlight() {
+  highlightFetched ||= fetchScript(`${HIGHLIGHT}/highlight.min.js`);
+  return highlightFetched;
+}
+
+/** Puts what highlight.js made of some code into `into`: text, and spans that say what the text is. */
+function rebuild(from, into) {
+  for (const node of from.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      into.append(node.textContent);
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const kinds = [...node.classList].filter((kind) => /^[a-z_-]+$/.test(kind));
+      const span = el('span', kinds.join(' '));
+      rebuild(node, span);
+      into.append(span);
+    }
+  }
+}
+
+/** The language named after the backticks. The word may have more after it, as in `rust,ignore`. */
+function named(language) {
+  return language.split(/[\s,{]+/).find(Boolean) || '';
+}
+
+/** Colours the `code` shown in `inner`, if `language` is one highlight.js knows. */
+function colour(inner, code, language) {
+  const word = named(language).replace(/^\./, '').toLowerCase();
+  if (!word || code.length > LONGEST_COLOURED) return;
+  fetchHighlight().then(() => {
+    const hljs = window.hljs;
+    if (!hljs.getLanguage(word)) return;
+    let html;
+    try {
+      html = hljs.highlight(code, { language: word, ignoreIllegals: true }).value;
+    } catch {
+      return;
+    }
+    const read = new DOMParser().parseFromString(`<pre>${html}</pre>`, 'text/html').querySelector('pre');
+    const coloured = document.createDocumentFragment();
+    rebuild(read, coloured);
+    // Only if nothing of the code went missing on the way.
+    if (coloured.textContent === code) inner.replaceChildren(coloured);
+  }, () => {});
+}
+
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
@@ -1204,31 +1658,46 @@ function leading(line) {
   return line.length - line.trimStart().length;
 }
 
-/** Code on lines of its own, as it was written, with a button that copies it. */
-function codeBlock(code) {
+/** Code on lines of its own, as it was written, with a button that copies it, and coloured if it says what language it is in. */
+function codeBlock(code, language = '') {
   const block = el('div', 'code');
   const pre = el('pre');
   const inner = el('code');
   inner.textContent = code;
+  colour(inner, code, language);
   pre.append(inner);
   const copy = el('button', 'copy');
   copy.type = 'button';
-  copy.textContent = 'Copy';
+  const say = (drawn, words) => {
+    copy.innerHTML = icon(drawn);
+    copy.title = words;
+    copy.setAttribute('aria-label', words);
+  };
+  say('copy', 'Copy code');
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(code);
-      copy.textContent = 'Copied';
+      say('check', 'Copied');
     } catch {
-      copy.textContent = 'Not copied';
+      say('copy', 'Not copied');
     }
-    setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+    setTimeout(() => say('copy', 'Copy code'), 2000);
   });
-  block.append(pre, copy);
+  // Beside the code and not over it, with the language as it was named.
+  const corner = el('div', 'corner');
+  const label = el('span');
+  label.textContent = named(language).slice(0, 20);
+  corner.append(label, copy);
+  block.append(pre, corner);
   return block;
 }
 
-/** Puts the blocks that `lines` make up into `into`. */
-function blocks(lines, into, depth = 0) {
+/**
+ * Puts the blocks that `lines` make up into `into`. `marked` says that the
+ * first line had the mark of a list before it, and so is not a line with
+ * nothing else on it.
+ */
+function blocks(lines, into, depth = 0, marked = false) {
   let at = 0;
   const blank = (line) => !line.trim();
   const starts = (line) => opensFence(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line);
@@ -1243,7 +1712,7 @@ function blocks(lines, into, depth = 0) {
       at++;
       while (at < lines.length && !close.test(lines[at])) code.push(lines[at++]);
       at++;
-      into.append(codeBlock(code.join('\n')));
+      into.append(codeBlock(code.join('\n'), match[2].trim()));
     } else if (depth < DEEPEST && (match = HEADING.exec(line))) {
       const heading = el('div', `md-heading h${Math.min(match[1].length, 3)}`);
       heading.setAttribute('role', 'heading');
@@ -1256,12 +1725,13 @@ function blocks(lines, into, depth = 0) {
       at++;
     } else if (depth < DEEPEST && QUOTE.test(line)) {
       const quoted = [];
+      const first = at === 0;
       while (at < lines.length && (match = QUOTE.exec(lines[at]))) {
         quoted.push(match[1]);
         at++;
       }
       const quote = el('blockquote');
-      blocks(quoted, quote, depth + 1);
+      blocks(quoted, quote, depth + 1, marked && first);
       into.append(quote);
     } else if (depth < DEEPEST && (match = ITEM.exec(line))) {
       const numbered = /\d/.test(match[2]);
@@ -1279,7 +1749,7 @@ function blocks(lines, into, depth = 0) {
           for (; at <= ahead; at++) item.push(lines[at].slice(indent));
         }
         const entry = el('li');
-        blocks(item, entry, depth + 1);
+        blocks(item, entry, depth + 1, true);
         list.append(entry);
         let ahead = at;
         while (ahead < lines.length && blank(lines[ahead])) ahead++;
@@ -1290,9 +1760,29 @@ function blocks(lines, into, depth = 0) {
       const paragraph = el('p');
       let first = true;
       do {
-        if (!first) paragraph.append(el('br'));
+        // A formula on a line of its own has ended its line already.
+        const ended = paragraph.lastChild instanceof Element && paragraph.lastChild.classList.contains('display');
+        if (!first && !ended) paragraph.append(el('br'));
         first = false;
-        inline(lines[at].trim(), paragraph);
+        const goesOn = (next) => next < lines.length && !blank(lines[next]) && (depth >= DEEPEST || !starts(lines[next]));
+        let piece = lines[at].trim();
+        const typstLines = marked && at === 0 ? null : linesOfTypst(lines, at, goesOn);
+        // A formula may take several lines, which are then read as one.
+        if (typstLines) {
+          piece = typstLines.math;
+          at = typstLines.last;
+        } else if (leavesMathOpen(piece)) {
+          let joined = piece;
+          for (let next = at + 1; goesOn(next); next++) {
+            joined += `\n${lines[next].trim()}`;
+            if (!leavesMathOpen(joined)) {
+              piece = joined;
+              at = next;
+              break;
+            }
+          }
+        }
+        inline(piece, paragraph);
         at++;
       } while (at < lines.length && !blank(lines[at]) && (depth >= DEEPEST || !starts(lines[at])));
       into.append(paragraph);
@@ -1418,7 +1908,7 @@ function showFile(from, info, peer) {
     drawn: 0,
     cells: { picture, detail, action, meter },
   };
-  post(from, !peer, body);
+  post(from, peer ? peer.id : null, body);
   drawFile(offer);
   return offer;
 }

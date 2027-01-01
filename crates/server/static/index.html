@@ -28,6 +28,15 @@
     <g id="i-attach" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
       <path d="M13.2 7.6 8 12.8a3.1 3.1 0 0 1-4.4-4.4l5.6-5.6a2.1 2.1 0 0 1 3 3L6.7 11.2a1 1 0 0 1-1.5-1.5l4.9-4.9"/>
     </g>
+    <g id="i-question" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="8" cy="8" r="6.2"/><path d="M6.2 6.4a1.8 1.8 0 1 1 2.6 1.7q-.8.4-.8 1.2M8 11.4v.01"/>
+    </g>
+    <g id="i-copy" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5.5 5.5v-3h8v8h-3M2.5 5.5h8v8h-8z"/>
+    </g>
+    <g id="i-check" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m3 8.5 3.2 3.2L13 4.8"/>
+    </g>
     <g id="i-download" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
       <path d="M8 2v8.5M4.5 7 8 10.5 11.5 7M2.5 13.5h11"/>
     </g>
@@ -197,8 +206,18 @@
     <h2>Chat</h2>
     <div class="timeline" id="timeline" role="log" aria-live="polite"></div>
     <form class="composer" id="composer">
+      <button type="button" class="below" id="below" hidden></button>
+      <div class="writing" id="writing" role="dialog" aria-label="Formatting" hidden>
+        <h3>Formatting</h3>
+        <div class="examples" id="writing-examples"></div>
+        <p class="muted small">$$ at both ends puts a formula on a line of its own.
+          Shift+Enter starts a new line.</p>
+      </div>
       <button type="button" id="attach" class="icon" aria-label="Attach files" title="Attach files">
         <svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-attach"/></svg>
+      </button>
+      <button type="button" id="how-to-write" class="icon" aria-label="Formatting" title="Formatting" aria-expanded="false" aria-controls="writing">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><use href="#i-question"/></svg>
       </button>
       <input type="file" id="attachments" multiple hidden>
       <textarea id="message" rows="1" maxlength="2000" autocomplete="off" aria-label="Message"></textarea>

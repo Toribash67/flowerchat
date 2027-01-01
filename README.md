@@ -88,10 +88,15 @@ shares one, and links to the app. A file is shared with the paperclip, by
 dropping it on the page, or by pasting a picture where messages are written.
 One that is fetched is held by the browser until it is saved, and is gone
 when the room is left; the page reads Markdown by rules of its own, which
-agree with the app's on what a chat uses. The chat is the middle of the
-page, as in the app, with the people and the audio panel in a column to its
-right. Below 900 px wide it goes to one column with tabs, like the app, and
-it follows the system in choosing a light or a dark palette.
+agree with the app's on what a chat uses. KaTeX, which draws its formulas,
+and highlight.js, which colours its code, are served by the server itself
+(`crates/server/static/vendor`) and fetched when the first message that
+needs one turns up. highlight.js knows fewer languages than the app does.
+Neither knows PowerShell: the app leaves out the few languages that only
+Oniguruma, a library in C, can read. The chat is the middle of the page, as
+in the app, with the people and the audio panel in a column to its right.
+Below 900 px wide it goes to one column with tabs, like the app, and it
+follows the system in choosing a light or a dark palette.
 
 Before joining, it also offers the installers of the latest release on
 GitHub, with the one for the visitor's system first. `/download/windows`
@@ -176,15 +181,54 @@ shows who is there: a ring around whoever speaks, a struck-out microphone
 on whoever is muted, and a Watch button on whoever shares a screen. A
 right-click on someone shows the connection's status, route, delay, loss,
 jitter and bitrate, and a volume slider for them. The middle of the window
-is the chat, whose timeline also records what happens in the room. The
+is the chat, whose timeline also records what happens in the room.
+Messages that follow each other from one person share a heading for up to
+five minutes, and what happens in the room in that time shares a line, such
+as "You joined lounge, with alex and sam". Muting is left to the list. While
+something older is being read, a button over the bottom of the chat counts
+the messages that came in and goes to them. The
 columns at the sides get wider or narrower by dragging their edges, and
 the widths are remembered. Below 900 px wide the columns collapse into
 one, where the list of people shows those figures without a click.
 
 A message is written as Markdown: `**bold**`, `*italic*`, `~~struck~~`, ``
 `code` ``, lists, quotes, headings, and code on lines of its own between
-lines of three backticks, which gets a button that copies it. Enter sends,
-and Shift with Enter starts a new line. A web address becomes a link without
+lines of three backticks, which gets a button that copies it. With the
+name of its language after the backticks that open it, as in ` ```python `,
+the code is coloured by what its words are, in colours made of the
+palette's own, and the name stands beside the button. Enter sends, and
+Shift with Enter starts a new line. The question mark beside the field
+opens a card with an example of each, and of formulas.
+
+A formula is written between dollar signs, as LaTeX or as Typst:
+`$e^{i\pi} + 1 = 0$` or `$e^(i pi) + 1 = 0$` stands in its line of text,
+and `$$x = \frac{-b}{2a}$$` or `$$x = (-b)/(2a)$$` gets a line of its own.
+Each has its own way of writing that as well: LaTeX's brackets, `\(` and
+`\)` in a line and `\[` and `\]` for a line of its own, which is how math
+comes when it is pasted from elsewhere, and Typst's space inside each
+dollar sign, `$ x = (-b)/(2a) $`, where that is all there is on its line or
+lines. A formula in a line of text has to stand apart, with no letter or
+digit right before it or after, so that `$5-$6` and `$HOME:$PATH` stay what
+they are; a backslash before a dollar sign makes it a dollar sign anywhere.
+What cannot be typeset is shown as it was written, with the reason under it.
+
+Which of the two a formula between dollar signs is written in is told by
+what only LaTeX has: a backslash with something right after it, or a brace
+right after `^` or `_`. With either it is LaTeX, and without it is Typst,
+where `a/b` is a fraction and `pi` is the letter; between LaTeX's brackets
+it is always LaTeX. A formula as plain as `$x^2 + 1$` is the same in both.
+Typst is turned into LaTeX first, by rules that cover what a chat needs of
+it and not all of it: the names of symbols (`crates/server/static/typst-symbols.txt`),
+fractions, what is attached with `_` and `^`, text between quotes, lines
+that line up with `&` and `\`, and functions such as `sqrt`, `frac`,
+`vec`, `mat`, `cases`, `abs` and `bold`. A name that is not known is passed
+on as its letters, so `mc` in `$E = mc^2$` is still m times c. The app
+typesets with RaTeX and the page with KaTeX, which RaTeX follows and whose
+fonts it uses, so a formula looks the same in both, and the two read Typst
+by the same rules, held to the same answers
+(`crates/app/tests/typst-cases.txt`).
+
+A web address becomes a link without
 anything around it, and a click on it opens the browser; a link that leads
 to anything but a web page or a mail address opens nothing. A link to a
 picture (an address ending in png, jpg, jpeg, gif, webp or bmp) has the
@@ -241,8 +285,8 @@ encoded once, however many watch.
 On Windows, where any program may look at the screen, flowerchat asks
 itself: a panel over the window lists the screens with their sizes and the
 open windows with their programs, and a click on one starts the share.
-Escape or "Cancel" closes it. Minimized windows are not listed, because
-they have no picture to send.
+Under them are the settings of the share. Escape or "Cancel" closes it.
+Minimized windows are not listed, because they have no picture to send.
 
 On a Mac the same panel lists the screens and the windows, those on the
 screen first and then those that are minimized or on another desktop,
@@ -264,15 +308,20 @@ Packets that go missing are sent again, which keeps a stream whole through
 a few percent of loss. When that is not enough, the viewer asks for a frame
 to start over from, and the picture freezes for a moment.
 
-The first two pickers above the button set the tallest picture to send and
-the frames per second, also in the middle of a share, where the picture
-changes over without a break. A screen taller than the limit is scaled down;
-a smaller one is sent as it is, up to 4096 pixels a side in H.264 and 8192
-in HEVC and AV1.
+How a screen is shared is set in the panel that asks what to share, and
+while sharing in a card that the gear beside "Stop sharing" opens, with the
+figures of the share in sight beside it. On Linux, where the desktop does
+the asking, the gear is beside "Share screen" as well.
 
-The two below them set the bitrate and the codec, and can be changed in the
-middle of a share as well: viewers carry on watching without doing anything.
-Left on "Auto bitrate", the bitrate follows from size and frame rate: about
+"Resolution" is the tallest picture to send, and "Frame rate" the frames
+per second. Both can be changed in the middle of a share, where the picture
+changes over without a break. "Native" sends the size the screen has. A
+screen taller than the limit is scaled down; a smaller one is sent as it
+is, up to 4096 pixels a side in H.264 and 8192 in HEVC and AV1.
+
+The bitrate and the codec can be changed in the middle of a share as well:
+viewers carry on watching without doing anything. Left on "Automatic", the
+bitrate follows from size and frame rate: about
 8.7 Mbit/s for 1080p at 60 frames per second and about 35 Mbit/s for 4K in
 H.264, three quarters of that in HEVC and two thirds in AV1, which need
 fewer bits for the same picture and take longer to encode. Otherwise it is
@@ -286,7 +335,7 @@ While sharing, the block about yourself shows what is being sent, the codec
 and the bitrate aimed for, what encodes it and how long that takes for a
 frame, and who watches.
 `--share-height` (0 for the size the screen has) and `--share-fps` set the
-first two pickers when starting the app.
+resolution and the frame rate when starting the app.
 
 With "With sound" ticked, viewers also hear what the machine plays: games,
 videos, music, whatever starts while sharing. What flowerchat itself plays
@@ -445,7 +494,10 @@ flowerchat is free software under the GNU General Public License, version 3
 or later: see `LICENSE`. Version 3 and not 2, because some of what it is
 built on is under the Apache License 2.0, which only goes together with
 the later one. The font the app carries, Inter, is under the SIL Open Font
-License (`crates/app/assets/Inter-LICENSE.txt`).
+License (`crates/app/assets/Inter-LICENSE.txt`), and so are the fonts its
+formulas are set in, which are KaTeX's. KaTeX and highlight.js, which the
+server carries for the page, are under the MIT and the BSD 3-Clause
+license, each beside its files in `crates/server/static/vendor`.
 
 ## Tests
 

@@ -38,6 +38,42 @@ pub struct Colors {
     pub on_warn: Color32,
 }
 
+/// The colours code is written in, by what a word of it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeColors {
+    pub comment: Color32,
+    /// Words of the language itself, such as `if` and `fn`.
+    pub keyword: Color32,
+    pub string: Color32,
+    /// Numbers and other values written out, such as `true`.
+    pub number: Color32,
+    /// What is named or called: functions, types, attributes.
+    pub name: Color32,
+}
+
+impl Colors {
+    /// The colours for code. They are made of the palette's own, so that
+    /// code looks at home in every one of them: the accent and the warning
+    /// colour as they are, and each again halfway to the colour of text.
+    pub fn code(&self) -> CodeColors {
+        let halfway = |color: Color32| {
+            let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+            Color32::from_rgb(
+                mix(color.r(), self.text.r()),
+                mix(color.g(), self.text.g()),
+                mix(color.b(), self.text.b()),
+            )
+        };
+        CodeColors {
+            comment: self.muted,
+            keyword: self.accent,
+            string: self.warn,
+            number: halfway(self.warn),
+            name: halfway(self.accent),
+        }
+    }
+}
+
 /// A set of colours the user can pick: see [`crate::palettes`].
 #[derive(Debug, PartialEq, Eq)]
 pub struct Palette {

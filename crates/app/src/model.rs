@@ -11,6 +11,8 @@ use flowerchat_client::session::{
 };
 use flowerchat_protocol::{PeerId, RoomInfo};
 
+use crate::timeline::Happening;
+
 /// Louder than this counts as speaking.
 const SPEAKING_ABOVE_DB: f32 = -40.0;
 /// How long the speaking indicator stays lit after the last loud moment, so
@@ -53,6 +55,8 @@ pub struct RoomModel {
     pub timeline: Vec<Entry>,
     /// The screen we are watching, if any.
     pub watching: Option<Watching>,
+    /// Who we are to the others, once the server has said.
+    my_id: Option<PeerId>,
     /// The files being fetched to where they stay.
     kept: Vec<(PeerId, FileId)>,
 }
@@ -108,9 +112,6 @@ pub struct PeerRow {
     pub stream_volume: f32,
     /// When this peer was last loud enough to count as speaking.
     last_loud: Option<Instant>,
-    /// Whether we have had a mute status from this peer yet. The first one
-    /// is its starting state and not news.
-    heard_status: bool,
 }
 
 impl PeerRow {
@@ -126,7 +127,6 @@ impl PeerRow {
             volume: 1.0,
             stream_volume: 1.0,
             last_loud: None,
-            heard_status: false,
         }
     }
 
@@ -145,10 +145,18 @@ pub struct Entry {
 #[derive(Debug, Clone)]
 pub enum EntryKind {
     /// Something that happened in the room.
-    Event(String),
+    Event(Happening),
+    /// Something that went wrong, or that only we need to know. It has a
+    /// line of its own, where the happenings around it share theirs.
+    Notice(String),
     /// What someone wrote. The text is Markdown, as [`RoomModel::say`]
-    /// prepares it.
-    Message { from: String, text: String },
+    /// prepares it. `by` tells two people of one name apart, and is
+    /// `None` for ourselves.
+    Message {
+        from: String,
+        by: Option<PeerId>,
+        text: String,
+    },
     /// A file someone shares with the room.
     File { from: String, file: SharedFile },
 }
@@ -231,6 +239,7 @@ impl RoomModel {
             peers: Vec::new(),
             timeline: Vec::new(),
             watching: None,
+            my_id: None,
             kept: Vec::new(),
         }
     }
@@ -288,7 +297,7 @@ impl RoomModel {
             id,
             stats: WatchStats::default(),
         });
-        self.log(clock, format!("You started watching {name}'s screen"));
+        self.other(clock, format!("You started watching {name}'s screen"));
     }
 
     /// Closes the screen we are watching. The caller tells the session.
@@ -296,7 +305,7 @@ impl RoomModel {
         if let Some(watching) = self.watching.take()
             && let Some(name) = self.peer(watching.id).map(|peer| peer.name.clone())
         {
-            self.log(clock, format!("You stopped watching {name}'s screen"));
+            self.other(clock, format!("You stopped watching {name}'s screen"));
         }
     }
 
@@ -308,18 +317,28 @@ impl RoomModel {
     /// wall-clock time as `HH:MM`, for the timeline.
     pub fn apply(&mut self, event: Event, now: Instant, clock: &str) {
         match event {
-            Event::Joined { .. } => {
-                let text = format!("You joined {}", self.room);
-                self.log(clock, text);
+            Event::Joined { id } => {
+                self.my_id = Some(id);
+                let room = self.room.clone();
+                let with = Vec::new();
+                self.happened(clock, Happening::WeJoined { room, with });
             }
             Event::PeerJoined { id, name } => {
-                self.log(clock, format!("{name} joined, connecting"));
+                // Ids only grow, so who has a lower one than ours was here
+                // first. They are told of right after we joined.
+                let before_us = self.my_id.is_some_and(|mine| id < mine);
+                match self.timeline.last_mut().map(|entry| &mut entry.kind) {
+                    Some(EntryKind::Event(Happening::WeJoined { with, .. })) if before_us => {
+                        with.push(name.clone());
+                    }
+                    _ => self.happened(clock, Happening::Arrived(name.clone())),
+                }
                 self.peers.push(PeerRow::new(id, name));
             }
             Event::PeerLeft { id } => {
                 if let Some(index) = self.peers.iter().position(|peer| peer.id == id) {
                     let peer = self.peers.remove(index);
-                    self.log(clock, format!("{} left", peer.name));
+                    self.happened(clock, Happening::Left(peer.name));
                 }
                 // What they shared and we do not have went with them.
                 for file in self.files_mut().filter(|file| file.owner == Some(id)) {
@@ -341,24 +360,18 @@ impl RoomModel {
                 peer.state = state;
                 let name = peer.name.clone();
                 let what = match state {
-                    ConnectionState::Connected => "connected",
-                    ConnectionState::Disconnected => "lost connection",
-                    ConnectionState::Failed => "could not be reached",
+                    ConnectionState::Connected => Happening::Connected(name),
+                    ConnectionState::Disconnected => Happening::LostConnection(name),
+                    ConnectionState::Failed => Happening::Unreachable(name),
                     ConnectionState::Connecting | ConnectionState::Closed => return,
                 };
-                self.log(clock, format!("{name} {what}"));
+                self.happened(clock, what);
             }
+            // The list of people shows it. In the timeline a line for each
+            // time someone mutes would come between what is said.
             Event::PeerMuted { id, muted } => {
-                let Some(peer) = self.peer_mut(id) else {
-                    return;
-                };
-                let news = peer.heard_status && peer.muted != muted;
-                peer.heard_status = true;
-                peer.muted = muted;
-                if news {
-                    let verb = if muted { "muted" } else { "unmuted" };
-                    let text = format!("{} {verb}", peer.name);
-                    self.log(clock, text);
+                if let Some(peer) = self.peer_mut(id) {
+                    peer.muted = muted;
                 }
             }
             Event::PeerLevel { id, db } => {
@@ -383,12 +396,10 @@ impl RoomModel {
                 }
             }
             Event::Chat { from, text } => {
-                let from = self
-                    .peers
-                    .iter()
-                    .find(|peer| peer.id == from)
+                let name = self
+                    .peer(from)
                     .map_or_else(|| format!("peer {from}"), |peer| peer.name.clone());
-                self.say(clock, from, text);
+                self.message(clock, name, Some(from), text);
             }
             Event::FileShared { file, path } => {
                 let from = self.me.name.clone();
@@ -400,7 +411,7 @@ impl RoomModel {
                     || path.display().to_string(),
                     |name| name.to_string_lossy().into_owned(),
                 );
-                self.log(clock, format!("{name} could not be shared: {reason}"));
+                self.notice(clock, format!("{name} could not be shared: {reason}"));
             }
             Event::FileOffered { from, file } => {
                 let name = self
@@ -432,7 +443,7 @@ impl RoomModel {
                 let before = match &self.me.share {
                     OwnShare::Sharing(before) => before.watchers.clone(),
                     _ => {
-                        self.log(clock, "You started sharing your screen".into());
+                        self.other(clock, "You started sharing your screen".into());
                         Vec::new()
                     }
                 };
@@ -444,7 +455,7 @@ impl RoomModel {
                         // Someone who has left is not also reported to
                         // have stopped watching.
                         if let Some(name) = self.peer(*id).map(|peer| peer.name.clone()) {
-                            self.log(clock, format!("{name} {what}"));
+                            self.other(clock, format!("{name} {what}"));
                         }
                     }
                 }
@@ -452,13 +463,13 @@ impl RoomModel {
             }
             Event::OwnShare(None) => {
                 if matches!(self.me.share, OwnShare::Sharing(_)) {
-                    self.log(clock, "You stopped sharing your screen".into());
+                    self.other(clock, "You stopped sharing your screen".into());
                 }
                 self.me.share = OwnShare::NotSharing;
             }
             Event::ShareFailed(reason) => {
                 self.me.share = OwnShare::NotSharing;
-                self.log(clock, format!("Your screen could not be shared: {reason}"));
+                self.notice(clock, format!("Your screen could not be shared: {reason}"));
             }
             Event::PeerSharing { id, sharing } => {
                 let Some(peer) = self.peer_mut(id) else {
@@ -468,9 +479,9 @@ impl RoomModel {
                 peer.sharing = sharing;
                 let name = peer.name.clone();
                 if is && !was {
-                    self.log(clock, format!("{name} started sharing a screen"));
+                    self.other(clock, format!("{name} started sharing a screen"));
                 } else if was && !is {
-                    self.log(clock, format!("{name} stopped sharing"));
+                    self.other(clock, format!("{name} stopped sharing"));
                     if self.watching.as_ref().is_some_and(|w| w.id == id) {
                         self.watching = None;
                     }
@@ -491,7 +502,7 @@ impl RoomModel {
                 let name = self
                     .peer(id)
                     .map_or_else(|| format!("peer {id}"), |peer| peer.name.clone());
-                self.log(clock, format!("{name}'s screen cannot be shown: {reason}"));
+                self.notice(clock, format!("{name}'s screen cannot be shown: {reason}"));
             }
         }
     }
@@ -508,12 +519,16 @@ impl RoomModel {
         }
     }
 
-    /// Adds what someone wrote to the timeline, as they wrote it.
+    /// Adds what we wrote to the timeline, as we wrote it.
     pub fn say(&mut self, clock: &str, from: String, text: String) {
+        self.message(clock, from, None, text);
+    }
+
+    fn message(&mut self, clock: &str, from: String, by: Option<PeerId>, text: String) {
         let text = crate::markdown::prepare(&text);
         self.timeline.push(Entry {
             time: clock.to_owned(),
-            kind: EntryKind::Message { from, text },
+            kind: EntryKind::Message { from, by, text },
         });
     }
 
@@ -584,12 +599,26 @@ impl RoomModel {
         }
     }
 
-    /// Records something that happened in the room.
-    pub fn log(&mut self, clock: &str, text: String) {
+    /// Says something in the timeline on a line of its own: that something
+    /// went wrong, mostly.
+    pub fn notice(&mut self, clock: &str, text: String) {
         self.timeline.push(Entry {
             time: clock.to_owned(),
-            kind: EntryKind::Event(text),
+            kind: EntryKind::Notice(text),
         });
+    }
+
+    /// Records something that happened in the room.
+    fn happened(&mut self, clock: &str, happening: Happening) {
+        self.timeline.push(Entry {
+            time: clock.to_owned(),
+            kind: EntryKind::Event(happening),
+        });
+    }
+
+    /// The same, for what there is no more to say about than this.
+    fn other(&mut self, clock: &str, text: String) {
+        self.happened(clock, Happening::Other(text));
     }
 
     fn peer_mut(&mut self, id: PeerId) -> Option<&mut PeerRow> {
@@ -630,14 +659,15 @@ mod tests {
         room
     }
 
+    /// What happened since alex came into the room and was connected.
     fn events(room: &RoomModel) -> Vec<&str> {
-        room.timeline
-            .iter()
-            .filter_map(|entry| match &entry.kind {
-                EntryKind::Event(text) => Some(text.as_str()),
-                EntryKind::Message { .. } | EntryKind::File { .. } => None,
-            })
-            .collect()
+        let texts = room.timeline.iter().filter_map(|entry| match &entry.kind {
+            EntryKind::Event(Happening::Other(text)) | EntryKind::Notice(text) => {
+                Some(text.as_str())
+            }
+            _ => None,
+        });
+        texts.collect()
     }
 
     #[test]
@@ -678,15 +708,35 @@ mod tests {
     }
 
     #[test]
-    fn a_peers_first_mute_status_is_not_logged() {
+    fn muting_is_shown_and_not_told() {
         let mut room = room();
+        let before = room.timeline.len();
+        let muted = Event::PeerMuted { id: 2, muted: true };
+        room.apply(muted, Instant::now(), "21:01");
+        assert!(room.peers[0].muted);
+        assert_eq!(room.timeline.len(), before);
+    }
+
+    #[test]
+    fn who_was_here_before_us_is_told_from_who_comes_after() {
+        let mut room = RoomModel::new("lounge", "example.org", "robin");
         let now = Instant::now();
-        let muted = |muted| Event::PeerMuted { id: 2, muted };
-        room.apply(muted(false), now, "21:00");
-        assert_eq!(events(&room), ["alex joined, connecting", "alex connected"]);
-        room.apply(muted(true), now, "21:01");
-        room.apply(muted(false), now, "21:02");
-        assert_eq!(events(&room)[2..], ["alex muted", "alex unmuted"]);
+        let peer = |id, name: &str| Event::PeerJoined {
+            id,
+            name: name.into(),
+        };
+        room.apply(Event::Joined { id: 7 }, now, "20:58");
+        for event in [peer(2, "alex"), peer(3, "sam"), peer(8, "jo")] {
+            room.apply(event, now, "20:58");
+        }
+        let told: Vec<_> = room.timeline.iter().map(|entry| &entry.kind).collect();
+        let [EntryKind::Event(first), EntryKind::Event(second)] = told[..] else {
+            panic!("two things happened: {told:?}");
+        };
+        let with = vec!["alex".into(), "sam".into()];
+        let room = "lounge".into();
+        assert_eq!(*first, Happening::WeJoined { room, with });
+        assert_eq!(*second, Happening::Arrived("jo".into()));
     }
 
     #[test]
@@ -699,7 +749,7 @@ mod tests {
         room.apply(chat, Instant::now(), "21:03");
         let last = room.timeline.last().unwrap();
         assert!(
-            matches!(&last.kind, EntryKind::Message { from, text } if from == "alex" && text == "hi")
+            matches!(&last.kind, EntryKind::Message { from, by: Some(2), text } if from == "alex" && text == "hi")
         );
     }
 
@@ -731,7 +781,7 @@ mod tests {
         };
         room.apply(report(&[]), now, "21:04");
         room.apply(report(&[3]), now, "21:04");
-        assert_eq!(events(&room)[2..], ["alex started sharing a screen"]);
+        assert_eq!(events(&room), ["alex started sharing a screen"]);
         assert_eq!(room.sharing_count(), 1);
 
         room.watch(2, "21:05");
@@ -743,7 +793,7 @@ mod tests {
         room.apply(stopped, now, "21:06");
         assert_eq!(room.watching, None, "nothing is left to watch");
         assert_eq!(
-            events(&room)[3..],
+            events(&room)[1..],
             ["You started watching alex's screen", "alex stopped sharing"]
         );
     }
@@ -760,7 +810,7 @@ mod tests {
         room.apply(Event::OwnShare(Some(sharing(&[]))), now, "21:06");
         room.apply(Event::OwnShare(None), now, "21:07");
         assert_eq!(
-            events(&room)[2..],
+            events(&room),
             [
                 "You started sharing your screen",
                 "alex started watching your screen",
