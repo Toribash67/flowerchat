@@ -1,0 +1,22 @@
+flowerchat is free software under the GNU General Public License, version 3
+or later: see LICENSE.txt. Its source code is at
+
+    https://github.com/Toribash67/flowerchat
+
+It comes with parts of GStreamer 1.28 and the libraries GStreamer itself is
+built on, as the GStreamer project distributes them for macOS, with only
+the half for another kind of processor left out and the signature that
+macOS asks for put on again: everything in Contents/lib and
+Contents/libexec.
+
+GStreamer is free software under the GNU Lesser General Public License,
+version 2.1 or later. Its source code, and the licenses of the libraries it
+brings along (among them GLib, libnice, OpenSSL, Opus, libsrtp, usrsctp,
+dav1d, FFmpeg and the WebRTC audio processing library), are at
+
+    https://gstreamer.freedesktop.org/
+
+One of those libraries, x265, is under the GNU General Public License,
+version 2 or later, and so is the GStreamer plugin that uses it.
+
+You may replace any of these files with a build of your own.

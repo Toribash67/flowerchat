@@ -6,6 +6,8 @@ pub mod call;
 pub mod files;
 pub mod ice;
 pub mod latency;
+#[cfg(target_os = "macos")]
+pub mod screencapturekit;
 pub mod session;
 pub mod signaling;
 pub mod sound;

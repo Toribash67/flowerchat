@@ -58,10 +58,16 @@ async fn a_shared_screen_reaches_whoever_watches() {
     let own = sharer.seen.lock().unwrap().own_share.clone().unwrap();
     assert_eq!(own.watchers, vec![viewer.id()]);
     assert!((55.0..65.0).contains(&own.sent_fps));
-    // The graphics card does the work at both ends.
-    assert_eq!((own.encoder.as_str(), own.software), ("NVENC", false));
+    // The graphics card does the work at both ends. On a Mac its own
+    // encoder does, and the processor decodes.
+    let (encoder, decoder) = if cfg!(target_os = "macos") {
+        (("VideoToolbox", false), ("FFmpeg", true))
+    } else {
+        (("NVENC", false), ("NVDEC", false))
+    };
+    assert_eq!((own.encoder.as_str(), own.software), encoder);
     let watching = viewer.seen.lock().unwrap().watching.clone().unwrap();
-    assert_eq!((watching.decoder, watching.software), ("NVDEC", false));
+    assert_eq!((watching.decoder, watching.software), decoder);
     // The share's sound, a test tone, comes with the picture.
     let sound = viewer.sound_over(2).await.expect("the share has sound");
     assert!(

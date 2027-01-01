@@ -545,7 +545,13 @@ impl App {
         let Some(active) = &self.active else {
             return;
         };
-        let chosen = picked.and_then(screen::listed);
+        let chosen = picked.map(screen::listed);
+        if let Some(Err(reason)) = &chosen {
+            let problem = format!("the screen cannot be shared, because {reason}");
+            let mut shared = active.shared.lock().unwrap();
+            shared.room.log(&clock(), sentence(&problem));
+        }
+        let chosen = chosen.and_then(Result::ok);
         let Some((Pick::Chosen { source, cast }, settings)) = chosen.zip(self.share_settings)
         else {
             active.shared.lock().unwrap().room.me.share = OwnShare::NotSharing;
@@ -1082,6 +1088,46 @@ fn sentence(error: &str) -> String {
     text
 }
 
+/// The icon for the Dock, which is where macOS shows the one a program
+/// sets while it runs. The picture fills its square, and the Dock draws it
+/// as it comes, so it stood larger than every icon beside it: those leave
+/// a margin, 100 of every 1024 pixels on each side. Here it gets the same.
+///
+/// Started from `flowerchat.app` none is set at all, and the Dock keeps
+/// the app's own icon, which macOS has shaped like the others.
+#[cfg(target_os = "macos")]
+fn dock_icon(icon: egui::IconData) -> egui::IconData {
+    let in_an_app = std::env::current_exe()
+        .is_ok_and(|program| program.to_string_lossy().contains(".app/Contents/MacOS/"));
+    // The empty icon is how eframe is told to set none.
+    let none = egui::IconData::default();
+    if in_an_app {
+        return none;
+    }
+    let Some(picture) = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba) else {
+        return none;
+    };
+    let (width, height) = picture.dimensions();
+    let inner = image::imageops::resize(
+        &picture,
+        width * 824 / 1024,
+        height * 824 / 1024,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut padded = image::RgbaImage::new(width, height);
+    image::imageops::overlay(
+        &mut padded,
+        &inner,
+        i64::from(width - inner.width()) / 2,
+        i64::from(height - inner.height()) / 2,
+    );
+    egui::IconData {
+        rgba: padded.into_raw(),
+        width,
+        height,
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -1097,6 +1143,8 @@ fn main() -> anyhow::Result<()> {
     // for a program started from a shortcut or pinned there.
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .map_err(|err| anyhow::anyhow!("the icon cannot be read: {err}"))?;
+    #[cfg(target_os = "macos")]
+    let icon = dock_icon(icon);
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

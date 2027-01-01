@@ -1,13 +1,16 @@
 //! The sound that goes with a shared screen: everything this machine plays,
 //! except what we play ourselves.
 //!
-//! How that is collected differs by system: see `pipewire` for Linux and
-//! `loopback` for Windows.
+//! How that is collected differs by system: see `pipewire` for Linux,
+//! `loopback` for Windows and `screencapturekit` for a Mac.
 
 #[cfg(windows)]
 #[path = "sound/loopback.rs"]
 mod programs;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "sound/screencapturekit.rs"]
+mod programs;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "sound/pipewire.rs"]
 mod programs;
 

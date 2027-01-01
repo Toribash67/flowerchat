@@ -1,8 +1,12 @@
 //! Asks the desktop which screen or window to share.
 //!
-//! An app cannot look at the screen on its own. It asks the desktop's
-//! ScreenCast portal, the desktop shows its picker, and what the user picks
-//! comes back as a PipeWire stream that only this app may read.
+//! On Linux an app cannot look at the screen on its own. It asks the
+//! desktop's ScreenCast portal, the desktop shows its picker, and what the
+//! user picks comes back as a PipeWire stream that only this app may read.
+//!
+//! Windows and macOS leave the choosing to the app, which lists what there
+//! is in a panel of its own. A Mac asks its user once whether the app may
+//! record the screen at all.
 
 use flowerchat_client::session::ScreenSource;
 
@@ -64,8 +68,9 @@ pub fn choices() -> Option<Choices> {
     portal::choices()
 }
 
-/// What [`pick`] would give for one of the [`choices`].
-pub fn listed(picked: Picked) -> Option<Pick> {
+/// What [`pick`] would give for one of the [`choices`]. Fails like
+/// [`pick`] does.
+pub fn listed(picked: Picked) -> Result<Pick, String> {
     portal::listed(picked)
 }
 
@@ -85,8 +90,8 @@ mod portal {
         None
     }
 
-    pub fn listed(_: Picked) -> Option<Pick> {
-        None
+    pub fn listed(_: Picked) -> Result<Pick, String> {
+        Err("the desktop does the asking here".into())
     }
 
     pub async fn pick() -> Result<Pick, String> {
@@ -212,8 +217,8 @@ mod portal {
         Some(choices)
     }
 
-    pub fn listed(picked: Picked) -> Option<Pick> {
-        Some(chosen(match picked {
+    pub fn listed(picked: Picked) -> Result<Pick, String> {
+        Ok(chosen(match picked {
             Picked::Screen(id) => ScreenSource::Monitor(id),
             Picked::Window(id) => ScreenSource::Window(id),
         }))
@@ -343,7 +348,132 @@ mod portal {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+/// A Mac lets a program that its user has allowed to record the screen
+/// look at any display or window, so the choosing is ours to offer.
+#[cfg(target_os = "macos")]
+mod portal {
+    use std::ffi::c_void;
+
+    use flowerchat_client::screencapturekit;
+    use flowerchat_client::session::ScreenSource;
+
+    use super::{Cast, Choice, Choices, Pick, Picked};
+
+    /// What the system knows a display by (`CGDirectDisplayID`).
+    type DisplayId = u32;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut DisplayId, count: *mut u32) -> i32;
+        fn CGMainDisplayID() -> DisplayId;
+        fn CGDisplayCopyDisplayMode(display: DisplayId) -> *mut c_void;
+        fn CGDisplayModeGetPixelWidth(mode: *mut c_void) -> usize;
+        fn CGDisplayModeGetPixelHeight(mode: *mut c_void) -> usize;
+        fn CGDisplayModeRelease(mode: *mut c_void);
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
+    /// The displays in use, in the order the system lists them.
+    fn displays() -> Vec<DisplayId> {
+        let mut ids = [0; 16];
+        let mut count = 0;
+        let failed =
+            unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &raw mut count) };
+        if failed != 0 {
+            return Vec::new();
+        }
+        ids[..count as usize].to_vec()
+    }
+
+    /// The size of a display in the pixels a capture of it has, which on
+    /// most Macs is twice what the system counts in.
+    fn size(display: DisplayId) -> Option<(usize, usize)> {
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(display);
+            if mode.is_null() {
+                return None;
+            }
+            let size = (
+                CGDisplayModeGetPixelWidth(mode),
+                CGDisplayModeGetPixelHeight(mode),
+            );
+            CGDisplayModeRelease(mode);
+            Some(size)
+        }
+    }
+
+    pub async fn pick() -> Result<Pick, String> {
+        allowed()?;
+        Ok(chosen(ScreenSource::MainDisplay))
+    }
+
+    pub fn choices() -> Option<Choices> {
+        let main = unsafe { CGMainDisplayID() };
+        let screens = displays()
+            .into_iter()
+            .enumerate()
+            .map(|(number, display)| {
+                let size = size(display)
+                    .map(|(width, height)| format!("{width} × {height}"))
+                    .unwrap_or_default();
+                Choice {
+                    id: u64::from(display),
+                    title: format!("Screen {}", number + 1),
+                    detail: if display == main {
+                        format!("{size} · main")
+                    } else {
+                        size
+                    },
+                }
+            })
+            .collect();
+        // The system only says which windows there are to a program that
+        // may record the screen. Asking is what makes it ask its user, and
+        // until they have said yes the list is empty.
+        let windows = screencapturekit::windows()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|window| Choice {
+                id: u64::from(window.id),
+                title: window.title,
+                detail: window.program,
+            })
+            .collect();
+        Some(Choices { screens, windows })
+    }
+
+    pub fn listed(picked: Picked) -> Result<Pick, String> {
+        allowed()?;
+        Ok(chosen(match picked {
+            Picked::Screen(id) => ScreenSource::Display(id as u32),
+            Picked::Window(id) => ScreenSource::Window(id as u32),
+        }))
+    }
+
+    /// Whether the Mac's user lets us record the screen. The first time,
+    /// the system asks them; after that it only answers. Without it a
+    /// capture shows the desktop's background and nothing on it.
+    fn allowed() -> Result<(), String> {
+        if unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+            return Ok(());
+        }
+        Err(
+            "flowerchat is not allowed to record the screen (System Settings, Privacy & \
+             Security, Screen & System Audio Recording; then start flowerchat again)"
+                .into(),
+        )
+    }
+
+    fn chosen(source: ScreenSource) -> Pick {
+        Pick::Chosen {
+            source,
+            cast: Cast {},
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod portal {
     use super::{Choices, Pick, Picked};
 
@@ -355,7 +485,7 @@ mod portal {
         None
     }
 
-    pub fn listed(_: Picked) -> Option<Pick> {
-        None
+    pub fn listed(_: Picked) -> Result<Pick, String> {
+        Err("this system is not supported yet".into())
     }
 }

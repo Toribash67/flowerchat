@@ -99,7 +99,8 @@ always leads to the latest Windows installer, whatever its version, which
 makes a link to hand out. Which release is latest is asked of GitHub at
 most every five minutes, and a download goes straight to GitHub; the
 installer does not pass through the server. A release is made by pushing a
-tag like `v0.1.0`, which builds the Windows installer and attaches it.
+tag like `v0.1.0`, which builds the Windows installer and the disk image
+for macOS and attaches them.
 Until there is one, the page says that nothing has been published yet.
 
 Were the repository private again, its files could only be had with a
@@ -122,15 +123,18 @@ it sends.
 
 ## Running the app
 
-The app and the command-line client run on Linux and on Windows. They need
-GStreamer 1.28 with the base, good and bad plugin sets, and on Linux the
-PipeWire plugin.
+The app and the command-line client run on Linux and on Windows, and on a
+Mac in part: `docs/mac-port.md` has what works there and what does not yet.
+They need GStreamer 1.28 with the base, good and bad plugin sets, and on
+Linux the PipeWire plugin.
 
 A shared screen is encoded and decoded on an NVIDIA graphics card where
 there is one that knows the codec (NVENC and NVDEC), and on the processor
 where there is not: with OpenH264 for H.264, x265 and libde265 or FFmpeg for
 HEVC, and libaom and dav1d for AV1, all of which GStreamer has plugins for.
-Graphics cards of other makes are not used. The app names what does the
+Graphics cards of other makes are not used. A Mac encodes H.264 and HEVC
+with its own encoder (VideoToolbox), and decodes on the processor. The app
+names what does the
 work, and says whether that is the card or the processor, as in "NVENC
 (hardware)" or "x265 (software)": beside each codec in the list to pick
 from, as the encoder while sharing, and as the decoder of a screen being
@@ -142,12 +146,18 @@ sends fewer frames, and a viewer whose cannot skips ahead every few
 seconds. `--software-video` leaves the graphics card out even where it
 would do, for trying this out.
 
-What follows describes Linux. Where Windows differs, a paragraph says so;
-`docs/windows-port.md` has how to build there and what is still missing.
+What follows describes Linux. Where Windows or a Mac differs, a paragraph
+says so; `docs/windows-port.md` and `docs/mac-port.md` have how to build
+there and what is still missing.
 
 On Windows nobody but a developer needs any of that: `installer\build.ps1`
 makes one installer that brings along the parts of GStreamer flowerchat
 uses.
+
+The same goes for a Mac: `installer/macos/build.sh` makes a disk image
+with `flowerchat.app` in it, to be dragged to the Applications folder,
+which brings its GStreamer along. macOS holds back a copy that was
+downloaded until its owner allows it; `docs/mac-port.md` says how.
 
 On Arch Linux, `packaging/arch` has a package of the app and the
 command-line client, with the launcher entry and the GStreamer parts they
@@ -234,6 +244,12 @@ open windows with their programs, and a click on one starts the share.
 Escape or "Cancel" closes it. Minimized windows are not listed, because
 they have no picture to send.
 
+On a Mac the same panel lists the screens and the windows, those on the
+screen first and then those that are minimized or on another desktop,
+which can be shared all the same. The first time, macOS asks whether
+flowerchat may record the screen, and wants flowerchat started again once
+that is allowed; until then no windows are listed.
+
 Watching opens the screen in the middle of the window, with the people on
 the left and the chat or the audio panel on the right. Under the picture
 are its resolution, frame rate and bitrate as they arrive, what decodes
@@ -281,7 +297,8 @@ flowerchat opens a recording stream in PipeWire and connects every other
 program's playback to it, with PipeWire's own `pw-dump` and `pw-link`. Of a
 surround mix, only the front channels are taken. On Windows, the system
 records what plays and leaves flowerchat out, which takes Windows 11 or a
-late build of Windows 10.
+late build of Windows 10. A Mac does the same, under the leave it gives to
+record the screen.
 
 For trying things out without a second machine, `--share-test 1920x1080`
 makes "Share screen" share a moving test picture of that size, with a tone
@@ -291,8 +308,10 @@ for its sound, without asking the desktop, and `--lose 2` loses 2% of the packet
 
 On Windows, the key chosen with "Set key" works in every window, if it is
 a letter, a digit, a function key or one of the keys for moving about.
-Other keys work while the window has focus. The rest of this section is
-about Linux.
+Other keys work while the window has focus. The same goes for a Mac,
+which goes by where a key is on an American keyboard: a letter that
+another layout has elsewhere is followed in the wrong place. The rest of
+this section is about Linux.
 
 The key chosen with "Set key" works while the window has focus. For a key
 that works everywhere, the app registers a shortcut named `push-to-talk` with
@@ -335,14 +354,15 @@ ones that matter most:
 | Option | Meaning |
 | --- | --- |
 | `--room`, `--server` | Where to join. |
-| `--input`, `--output` | PipeWire/PulseAudio device names, instead of the defaults. On Windows, the ids `gst-device-monitor-1.0` shows as `device.id`. |
+| `--input`, `--output` | PipeWire/PulseAudio device names, instead of the defaults. On Windows, the ids `gst-device-monitor-1.0` shows as `device.id`; on a Mac, those it shows as `unique-id`. |
 | `--jitter-ms` | Receive buffer, 40 ms by default. Lower means less delay but less tolerance for network jitter. |
 | `--raw-mic` | Skip echo cancellation, noise suppression and automatic gain. |
 | `--stats` | Print each connection's statistics and levels once a second. |
 | `--say` | Send a chat message to each peer once connected. |
 | `--share-test` | Share a moving test picture of this size, such as `1920x1080`. |
 | `--share-node` | Linux: share a PipeWire video stream that is open to everyone, by its node id. |
-| `--share-monitor` | Windows: share a monitor, by its number from zero. |
+| `--share-monitor` | Windows and macOS: share a monitor, by its number from zero. |
+| `--share-window` | macOS: share a window, by the number the system knows it by. |
 | `--share-height`, `--share-fps` | The tallest picture to send (0 for the size it has), and how many frames per second. |
 | `--share-silent` | Share the picture without the sound that goes with it. |
 | `--share-codec` | Codec to share in: `h264` (the default), `hevc` or `av1`. |

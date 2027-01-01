@@ -50,8 +50,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, trace, warn};
 
 use crate::audio::{
-    AudioSettings, LEVEL_INTERVAL_NS, MAX_JITTER_MS, RAW_AUDIO, SPEAKERS, capture_bin, level_db,
-    unique_probe_name,
+    AudioSettings, DEVICE, LEVEL_INTERVAL_NS, MAX_JITTER_MS, RAW_AUDIO, SPEAKERS, capture_bin,
+    level_db, processing_exists, unique_probe_name,
 };
 use crate::files::{FileId, FileInfo, Files};
 use crate::ice::IceConfig;
@@ -449,7 +449,7 @@ impl Call {
 
         // Echo cancellation needs the playback signal, which only exists
         // when we actually play audio.
-        let echo_probe = (!measure && !test_tone).then(unique_probe_name);
+        let echo_probe = (!measure && !test_tone && processing_exists()).then(unique_probe_name);
         let playback = if measure {
             format!("appsink name=detector sync=true processing-deadline={SINK_DEADLINE_NS}")
         } else {
@@ -528,7 +528,7 @@ impl Call {
         } else {
             let speakers = by_name("speakers")?;
             if let Some(device) = &audio.output {
-                speakers.set_property("device", device);
+                speakers.set_property(DEVICE, device);
             }
             let feed = by_name("to_speakers")?
                 .static_pad("src")
@@ -751,7 +751,7 @@ impl Call {
         let swap = || -> Result<()> {
             feed.unlink(&sink_pad)?;
             speakers.set_state(gst::State::Ready)?;
-            speakers.set_property("device", device);
+            speakers.set_property(DEVICE, device);
             // Linking again makes the feed repeat the format and timing
             // information that the device forgot when it closed.
             feed.link(&sink_pad)?;

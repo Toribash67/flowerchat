@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  What macOS reads about flowerchat.app. bundle.sh puts the version in.
+
+  The identifier is the name the Linux desktop file and the Windows
+  installer go by. macOS keeps what it has been allowed (the microphone,
+  recording the screen) under it.
+
+  ScreenCaptureKit is asked to leave a window's shadow out, which it can
+  do from macOS 14: hence the oldest system.
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>flowerchat</string>
+    <key>CFBundleDisplayName</key>
+    <string>flowerchat</string>
+    <key>CFBundleIdentifier</key>
+    <string>se.flowerboi.flowerchat</string>
+    <key>CFBundleExecutable</key>
+    <string>flowerchat</string>
+    <key>CFBundleIconFile</key>
+    <string>flowerchat</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleShortVersionString</key>
+    <string>VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>VERSION</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.social-networking</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>flowerchat sends what the microphone hears to the people in the room you have joined.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>flowerchat connects straight to people in the room who are on the same network as you.</string>
+</dict>
+</plist>

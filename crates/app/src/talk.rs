@@ -51,9 +51,9 @@ struct State {
     global_key: bool,
     global: GlobalKey,
     /// The key chosen in the window, and whether the window has focus.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     key: Option<egui::Key>,
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     focused: bool,
     /// The session under way and what it was last told.
     session: Option<(UnboundedSender<Command>, bool)>,
@@ -219,11 +219,10 @@ mod portal {
     }
 }
 
-#[cfg(windows)]
+/// Windows and macOS tell any program whether a key is down.
+#[cfg(any(windows, target_os = "macos"))]
 mod portal {
     use std::time::Duration;
-
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
     use super::{GlobalKey, Talk};
 
@@ -231,7 +230,7 @@ mod portal {
     const LOOK_EVERY: Duration = Duration::from_millis(10);
 
     /// Follows the key chosen in the window while the window is in the
-    /// background. Windows tells any program whether a key is down, so
+    /// background. The system tells any program whether a key is down, so
     /// there is nothing to register and nothing that ends this.
     pub async fn listen(talk: &Talk, changed: &(impl Fn() + Sync)) -> Result<(), String> {
         let mut look = tokio::time::interval(LOOK_EVERY);
@@ -257,11 +256,7 @@ mod portal {
             }
             // With focus, the window sees the key itself, and knows when
             // it is being typed into a text field.
-            let down = !focused
-                && code
-                    .flatten()
-                    // The top bit says whether the key is down right now.
-                    .is_some_and(|code| unsafe { GetAsyncKeyState(code) } < 0);
+            let down = !focused && code.flatten().is_some_and(is_down);
             if down != held {
                 held = down;
                 tracing::debug!(down, "push-to-talk key outside the window");
@@ -271,8 +266,73 @@ mod portal {
         }
     }
 
+    /// Whether the key with this code is down right now.
+    #[cfg(windows)]
+    fn is_down(code: i32) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        // The top bit says so.
+        unsafe { GetAsyncKeyState(code) < 0 }
+    }
+
+    /// Whether the key with this code is down right now.
+    #[cfg(target_os = "macos")]
+    fn is_down(code: i32) -> bool {
+        /// The keyboard as it is, whatever programs make of it
+        /// (`kCGEventSourceStateHIDSystemState`).
+        const HARDWARE: i32 = 1;
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+        }
+        unsafe { CGEventSourceKeyState(HARDWARE, code as u16) }
+    }
+
+    /// What a Mac calls a key. It numbers the keys by where they are on
+    /// an American keyboard, so a letter that another layout has elsewhere
+    /// is followed in the wrong place; digits and function keys are in the
+    /// same place on all of them.
+    #[cfg(target_os = "macos")]
+    pub fn virtual_key(key: egui::Key) -> Option<i32> {
+        use egui::Key;
+        const LETTERS: [i32; 26] = [
+            0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7,
+            16, 6,
+        ];
+        const DIGITS: [i32; 10] = [29, 18, 19, 20, 21, 23, 22, 26, 28, 25];
+        const FUNCTION_KEYS: [i32; 20] = [
+            122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80,
+            90,
+        ];
+        let code = match key {
+            Key::Backspace => 51,
+            Key::Tab => 48,
+            Key::Enter => 36,
+            Key::Space => 49,
+            Key::PageUp => 116,
+            Key::PageDown => 121,
+            Key::End => 119,
+            Key::Home => 115,
+            Key::ArrowLeft => 123,
+            Key::ArrowUp => 126,
+            Key::ArrowRight => 124,
+            Key::ArrowDown => 125,
+            Key::Delete => 117,
+            _ => match key.name().as_bytes() {
+                [letter] if letter.is_ascii_uppercase() => LETTERS[usize::from(letter - b'A')],
+                [digit] if digit.is_ascii_digit() => DIGITS[usize::from(digit - b'0')],
+                [b'F', number @ ..] => {
+                    let number: usize = std::str::from_utf8(number).ok()?.parse().ok()?;
+                    *FUNCTION_KEYS.get(number.checked_sub(1)?)?
+                }
+                _ => return None,
+            },
+        };
+        Some(code)
+    }
+
     /// What Windows calls a key, for the keys it calls the same on every
     /// keyboard layout.
+    #[cfg(windows)]
     pub fn virtual_key(key: egui::Key) -> Option<i32> {
         use egui::Key;
         let code = match key {
@@ -312,7 +372,7 @@ mod portal {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod portal {
     use super::Talk;
 
@@ -381,6 +441,22 @@ mod tests {
         assert_eq!(code(Key::F13), Some(0x7C));
         assert_eq!(code(Key::Space), Some(0x20));
         assert_eq!(code(Key::Comma), None, "its code depends on the layout");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keys_have_the_codes_a_mac_knows_them_by() {
+        use egui::Key;
+        let code = super::portal::virtual_key;
+        assert_eq!(code(Key::A), Some(0));
+        assert_eq!(code(Key::Z), Some(6));
+        assert_eq!(code(Key::Num0), Some(29));
+        assert_eq!(code(Key::Num7), Some(26));
+        assert_eq!(code(Key::F1), Some(122));
+        assert_eq!(code(Key::F13), Some(105));
+        assert_eq!(code(Key::Space), Some(49));
+        assert_eq!(code(Key::Comma), None, "its place depends on the layout");
+        assert_eq!(code(Key::F21), None, "a Mac has no such key");
     }
 
     #[test]

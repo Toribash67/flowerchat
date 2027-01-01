@@ -1,0 +1,53 @@
+name: macOS app
+
+# Builds the disk image that friends with a Mac open. Every run keeps it
+# as an artifact; a tag like v0.1.0 also puts it on a release of that
+# name, beside the Windows installer and the Arch package.
+#
+# The runner has Apple's processor, and so the app is for Macs that have
+# it too.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Build app
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # Fetches the GStreamer the app brings along, at the version and
+      # with the checksums installer/macos/gstreamer.sh names.
+      - name: Build app
+        run: ./installer/macos/build.sh
+
+      - name: Keep disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowerchat-macos
+          path: target/macos/*.dmg
+          if-no-files-found: error
+
+      # Another workflow may have made the release already.
+      - name: Put disk image on the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" target/macos/*.dmg --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" target/macos/*.dmg --title "$GITHUB_REF_NAME" --generate-notes
+          fi

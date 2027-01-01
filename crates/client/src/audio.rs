@@ -2,6 +2,7 @@
 //! the two things a settings screen wants outside a call: a microphone level
 //! and a test sound.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -20,16 +21,26 @@ pub(crate) const LEVEL_INTERVAL_NS: u64 = 50_000_000;
 pub const MAX_JITTER_MS: u32 = 500;
 
 /// The element that records from a microphone, with as little held back as
-/// the system allows. Its `device` property takes an [`AudioDevice::id`].
-#[cfg(not(windows))]
+/// the system allows. Its [`DEVICE`] property takes an [`AudioDevice::id`].
+#[cfg(not(any(windows, target_os = "macos")))]
 const MICROPHONE: &str = "pulsesrc buffer-time=20000 latency-time=10000";
 #[cfg(windows)]
 const MICROPHONE: &str = "wasapi2src low-latency=true";
+#[cfg(target_os = "macos")]
+const MICROPHONE: &str = "osxaudiosrc buffer-time=20000 latency-time=10000";
 /// The element that plays on speakers, likewise.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const SPEAKERS: &str = "pulsesink buffer-time=20000 latency-time=10000";
 #[cfg(windows)]
 pub(crate) const SPEAKERS: &str = "wasapi2sink low-latency=true";
+#[cfg(target_os = "macos")]
+pub(crate) const SPEAKERS: &str = "osxaudiosink buffer-time=20000 latency-time=10000";
+/// The property of both that says which device to open. On a Mac, `device`
+/// is a number that changes from one start of the machine to the next.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const DEVICE: &str = "device";
+#[cfg(target_os = "macos")]
+pub(crate) const DEVICE: &str = "unique-id";
 
 const TEST_SOUND: Duration = Duration::from_millis(600);
 
@@ -88,7 +99,8 @@ impl AudioSettings {
 /// cancellation stays off whatever the settings say.
 pub(crate) fn capture_bin(settings: &AudioSettings, echo_probe: Option<&str>) -> Result<gst::Bin> {
     let echo = settings.echo_cancellation && echo_probe.is_some();
-    let processing = if echo || settings.noise_suppression || settings.automatic_volume {
+    let wanted = echo || settings.noise_suppression || settings.automatic_volume;
+    let processing = if wanted && processing_exists() {
         let probe = echo_probe.map_or_else(String::new, |name| format!("probe={name}"));
         format!(
             "! webrtcdsp {probe} echo-cancel={echo} noise-suppression={} gain-control={} \
@@ -108,12 +120,110 @@ pub(crate) fn capture_bin(settings: &AudioSettings, echo_probe: Option<&str>) ->
         true,
     )
     .context("cannot build the microphone chain")?;
+    let mic = bin
+        .by_name("mic")
+        .ok_or_else(|| anyhow!("the microphone chain has no microphone"))?;
     if let Some(device) = &settings.input {
-        bin.by_name("mic")
-            .ok_or_else(|| anyhow!("the microphone chain has no microphone"))?
-            .set_property("device", device);
+        mic.set_property(DEVICE, device);
     }
+    #[cfg(target_os = "macos")]
+    stamp(&mic)?;
     Ok(bin)
+}
+
+/// Gives each buffer from a Mac's microphone the time it was recorded at.
+///
+/// `osxaudiosrc` (GStreamer 1.28.10) counts time from when it started, and
+/// only has that right while it is the pipeline's clock, which it never is
+/// here. Its times are then taken for earlier than the pipeline began, and
+/// every buffer is given the time zero. `webrtcdsp` goes by these times.
+/// It marked every buffer it put out as the start of something new, at
+/// which `level` starts counting again: the microphone showed no level at
+/// all, though the other end heard it. And to cancel echo it looks up
+/// what the speakers played at the microphone's time, which for a
+/// microphone at zero is always long gone: by its source it is then given
+/// silence to cancel against.
+#[cfg(target_os = "macos")]
+fn stamp(mic: &gst::Element) -> Result<()> {
+    // Only the microphone's thread comes here; the lock is what lets a
+    // probe keep something from one buffer to the next.
+    let stamps = std::sync::Mutex::new(Stamps::default());
+    mic.static_pad("src")
+        .ok_or_else(|| anyhow!("the microphone has no src pad"))?
+        .add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            let now = pad
+                .parent_element()
+                .and_then(|mic| mic.current_running_time());
+            if let (Some(now), Some(gst::PadProbeData::Buffer(buffer))) = (now, &mut info.data) {
+                let length = buffer.duration().unwrap_or(gst::ClockTime::ZERO);
+                let began = stamps.lock().unwrap().next(now, length);
+                buffer.make_mut().set_pts(began);
+            }
+            gst::PadProbeReturn::Ok
+        });
+    Ok(())
+}
+
+/// When each of a run of buffers began, told from when they arrived.
+///
+/// A buffer arrives when its last sample has been recorded, give or take
+/// what the thread that brings it was kept waiting. Taken as they are, the
+/// times would jump about by that much, and echo cancellation shifts what
+/// it compares the microphone with at every jump. So each buffer is taken
+/// to begin where the one before it ended, moved a 64th of the way to
+/// where its arrival says it began: steady from one buffer to the next,
+/// and still following a microphone whose clock is not quite the
+/// pipeline's. Where the two are far apart, sound has been lost, and the
+/// count starts over.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Default)]
+struct Stamps {
+    /// Where the next buffer begins if it follows the last one at once.
+    following: Option<u64>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Stamps {
+    /// How far a buffer may arrive from where it was expected and still be
+    /// taken to follow the one before, in nanoseconds.
+    const FAR: u64 = 40_000_000;
+
+    /// The time for a buffer of `length` that arrived at `now`.
+    fn next(&mut self, now: gst::ClockTime, length: gst::ClockTime) -> gst::ClockTime {
+        let arrived = now.nseconds().saturating_sub(length.nseconds());
+        let began = match self.following {
+            Some(following) if following.abs_diff(arrived) < Self::FAR => {
+                if arrived > following {
+                    following + (arrived - following) / 64
+                } else {
+                    following - (following - arrived) / 64
+                }
+            }
+            _ => arrived,
+        };
+        self.following = Some(began + length.nseconds());
+        gst::ClockTime::from_nseconds(began)
+    }
+}
+
+/// Whether this machine's GStreamer has the elements that cancel echo,
+/// suppress noise and even out the volume. Homebrew's on a Mac has not
+/// (1.28.10). Without them the microphone is sent as it is captured,
+/// whatever the settings say.
+pub fn processing_exists() -> bool {
+    static EXISTS: OnceLock<bool> = OnceLock::new();
+    *EXISTS.get_or_init(|| {
+        let exists = ["webrtcdsp", "webrtcechoprobe"]
+            .iter()
+            .all(|name| gst::ElementFactory::find(name).is_some());
+        if !exists {
+            warn!(
+                "this GStreamer has no webrtcdsp: no echo cancellation, noise suppression \
+                 or automatic volume"
+            );
+        }
+        exists
+    })
 }
 
 /// A name no other echo probe in this process has.
@@ -240,7 +350,18 @@ enum Listed {
     No,
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn listed(properties: &gst::StructureRef) -> Listed {
+    match properties.get::<String>("unique-id") {
+        Ok(id) => Listed::Device {
+            id,
+            is_default: properties.get::<bool>("is-default").unwrap_or(false),
+        },
+        Err(_) => Listed::No,
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn listed(properties: &gst::StructureRef) -> Listed {
     // PipeWire's name for the device is also the name its PulseAudio side,
     // which the pipelines go through, knows it by.
@@ -346,7 +467,7 @@ pub fn play_test_sound(output: Option<&str>) -> Result<()> {
         pipeline
             .by_name("speakers")
             .ok_or_else(|| anyhow!("the test sound has no speakers"))?
-            .set_property("device", device);
+            .set_property(DEVICE, device);
     }
     pipeline
         .set_state(gst::State::Playing)
@@ -365,4 +486,52 @@ pub fn play_test_sound(output: Option<&str>) -> Result<()> {
         let _ = pipeline.set_state(gst::State::Null);
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LENGTH: gst::ClockTime = gst::ClockTime::from_mseconds(10);
+
+    /// The times given to buffers that arrive at `arrivals`, in nanoseconds.
+    fn stamped(arrivals: impl Iterator<Item = u64>) -> Vec<u64> {
+        let mut stamps = Stamps::default();
+        arrivals
+            .map(|now| {
+                stamps
+                    .next(gst::ClockTime::from_nseconds(now), LENGTH)
+                    .nseconds()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn buffers_that_arrive_unevenly_are_stamped_evenly() {
+        // Every other buffer a millisecond late.
+        let arrivals = (1..=1000u64).map(|i| i * 10_000_000 + (i % 2) * 1_000_000);
+        let stamps = stamped(arrivals);
+        for pair in stamps[100..].windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(step.abs_diff(10_000_000) < 20_000, "a step of {step} ns");
+        }
+    }
+
+    #[test]
+    fn a_microphone_with_a_clock_of_its_own_is_followed() {
+        // Ten minutes of buffers that each took a 10 000th longer than
+        // they say, as from a microphone that runs that much slow.
+        let stamps = stamped((1..=60_000u64).map(|i| i * 10_001_000));
+        let began = 60_000 * 10_001_000 - 10_000_000;
+        assert!(stamps[stamps.len() - 1].abs_diff(began) < 100_000);
+    }
+
+    #[test]
+    fn the_count_starts_over_after_lost_sound() {
+        let stamps = stamped([10, 20, 30, 230, 240].into_iter().map(|ms| ms * 1_000_000));
+        assert_eq!(
+            stamps,
+            [0, 10_000_000, 20_000_000, 220_000_000, 230_000_000]
+        );
+    }
 }

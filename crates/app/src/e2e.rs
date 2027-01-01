@@ -601,7 +601,12 @@ fn screens_are_shared_and_watched_through_the_interface() {
             .query_by_label_contains("H.264 · 2.7 Mbps")
             .is_some()
     );
-    pick(&mut harness, 3, "HEVC · NVENC (hardware)");
+    let hevc = if cfg!(target_os = "macos") {
+        "HEVC · VideoToolbox (hardware)"
+    } else {
+        "HEVC · NVENC (hardware)"
+    };
+    pick(&mut harness, 3, hevc);
     pick(&mut harness, 2, "2 Mbps");
     run(&mut harness, 2.0);
     assert!(harness.query_by_label_contains("HEVC · 2.0 Mbps").is_some());
@@ -728,9 +733,10 @@ fn screens_are_shared_and_watched_through_the_interface() {
     runtime.block_on(other_session).unwrap().unwrap();
 }
 
-/// On Windows, the window itself asks what to share, and then shares the
-/// real screen. Needs a monitor.
-#[cfg(windows)]
+/// On Windows and on a Mac, the window itself asks what to share, and then
+/// shares the real screen. Needs a monitor, and on a Mac leave to record
+/// the screen for the program the test is started from.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn what_to_share_is_chosen_in_the_window() {
     gst::init().unwrap();

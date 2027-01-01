@@ -140,8 +140,10 @@ async fn a_share_survives_being_pushed() {
     let screen = std::env::var("STRESS_NODE")
         .ok()
         .and_then(|id| id.parse().ok());
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let screen = screen.map(|node| ScreenSource { remote: None, node });
+    #[cfg(target_os = "macos")]
+    let screen = screen.map(ScreenSource::DisplayNumber);
     #[cfg(windows)]
     let screen = screen.map(ScreenSource::MonitorNumber);
     let source = match screen {

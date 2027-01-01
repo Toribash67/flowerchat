@@ -36,6 +36,9 @@ use gstreamer_video as gst_video;
 use serde_json::{Value, json};
 use tracing::{debug, warn};
 
+#[cfg(target_os = "macos")]
+use crate::screencapturekit::ScreenCapture;
+
 /// Bits H.264 spends per pixel at 60 frames per second, unless the sharer
 /// sets a bitrate. 1080p60 comes to about 8.7 Mbit/s and 4K60 to about 35.
 const BITS_PER_PIXEL_AT_60: f64 = 0.07;
@@ -109,8 +112,12 @@ impl Codec {
     /// The ways there are to encode it, the best first.
     fn encoders(self) -> &'static [EncoderKind] {
         match self {
-            Codec::H264 => &[EncoderKind::Nvidia, EncoderKind::OpenH264],
-            Codec::Hevc => &[EncoderKind::Nvidia, EncoderKind::X265],
+            Codec::H264 => &[
+                EncoderKind::Nvidia,
+                EncoderKind::Apple,
+                EncoderKind::OpenH264,
+            ],
+            Codec::Hevc => &[EncoderKind::Nvidia, EncoderKind::Apple, EncoderKind::X265],
             Codec::Av1 => &[EncoderKind::Nvidia, EncoderKind::Aom],
         }
     }
@@ -249,6 +256,12 @@ fn encoder_threads() -> usize {
 enum EncoderKind {
     /// The graphics card, through NVENC.
     Nvidia,
+    /// A Mac's own encoder, through VideoToolbox, for H.264 and HEVC: 13 ms
+    /// from capture to encoded for a 1080p test picture on an M3, most of
+    /// which it holds the frame for, whatever its size. Only the one that
+    /// runs on the chip made for it is used (`vtenc_h264_hw`), which every
+    /// Mac with Apple's own processor has.
+    Apple,
     /// OpenH264, for H.264: 3 ms for a 1080p frame where this was
     /// written, on four threads of a Ryzen 5 5600X.
     OpenH264,
@@ -267,13 +280,14 @@ enum EncoderKind {
 impl EncoderKind {
     /// Whether it runs on the processor.
     fn software(self) -> bool {
-        self != EncoderKind::Nvidia
+        !matches!(self, EncoderKind::Nvidia | EncoderKind::Apple)
     }
 
     /// The name people know it by.
     fn name(self) -> &'static str {
         match self {
             EncoderKind::Nvidia => "NVENC",
+            EncoderKind::Apple => "VideoToolbox",
             EncoderKind::OpenH264 => "OpenH264",
             EncoderKind::X265 => "x265",
             EncoderKind::Aom => "libaom",
@@ -284,6 +298,12 @@ impl EncoderKind {
     fn element(self, codec: Codec) -> &'static str {
         match self {
             EncoderKind::Nvidia => codec.nvidia_encoder(),
+            EncoderKind::Apple => match codec {
+                Codec::H264 => "vtenc_h264_hw",
+                Codec::Hevc => "vtenc_h265_hw",
+                // There is none, so it is never found.
+                Codec::Av1 => "vtenc_av1_hw",
+            },
             EncoderKind::OpenH264 => "openh264enc",
             EncoderKind::X265 => "x265enc",
             EncoderKind::Aom => "av1enc",
@@ -336,6 +356,20 @@ impl EncoderKind {
                      ! {profile} ! {parser} ! capsfilter caps={caps}"
                 )
             }
+            // Left to itself it sends a keyframe every few seconds, and
+            // puts frames in another order than they were taken in.
+            EncoderKind::Apple => {
+                let parser = match codec {
+                    Codec::H264 => "h264parse config-interval=-1",
+                    _ => "h265parse config-interval=-1",
+                };
+                format!(
+                    "{element} name=encoder realtime=true allow-frame-reordering=false \
+                       rate-control=cbr max-keyframe-interval={NO_KEYFRAMES_OF_ITS_OWN} \
+                       min-force-key-unit-interval={KEYFRAME_SPACING_NS} \
+                     ! {parser} ! capsfilter caps={caps}"
+                )
+            }
             // One slice per thread, which is what lets the threads work
             // side by side. It quantizes less coarsely than the others at
             // their coarsest, so a picture can be too much for the bitrate:
@@ -368,9 +402,17 @@ impl EncoderKind {
         }
     }
 
+    /// Whether the encoder keeps the bitrate it started with, whatever it
+    /// is told later. The Mac's HEVC encoder does (macOS 27.2, GStreamer
+    /// 1.28.10), where its H.264 encoder follows. A new bitrate then takes
+    /// a new encoder.
+    fn keeps_its_first_rate(self, codec: Codec) -> bool {
+        self == EncoderKind::Apple && codec == Codec::Hevc
+    }
+
     /// Tells `encoder` the bitrate to aim for and how far a single frame
-    /// may go beyond its share of it. All of them take that while they
-    /// run.
+    /// may go beyond its share of it. All but one take that while they
+    /// run: see [`Self::keeps_its_first_rate`].
     fn set_rate(self, encoder: &gst::Element, kbps: u32, fps: u32) {
         let frames_per_second = f64::from(fps.max(1));
         match self {
@@ -379,6 +421,7 @@ impl EncoderKind {
                 encoder.set_property("bitrate", kbps);
                 encoder.set_property("vbv-buffer-size", burst.round() as u32);
             }
+            EncoderKind::Apple => encoder.set_property("bitrate", kbps),
             EncoderKind::OpenH264 => encoder.set_property("bitrate", kbps * 1000),
             EncoderKind::X265 => {
                 let burst = f64::from(kbps) * FRAMES_OF_BURST / frames_per_second;
@@ -408,7 +451,11 @@ enum DecoderKind {
     /// libde265, for HEVC. It hands out every frame two frames late.
     De265,
     /// FFmpeg, for H.264 and HEVC. GStreamer for Windows has nothing else
-    /// for HEVC. It comes after the two above only because those are what
+    /// for HEVC, and Homebrew's for a Mac nothing else for either. A Mac
+    /// has a decoder of its own, but through GStreamer (`vtdec`, 1.28.10)
+    /// it is of no use in a call: the element holds frames back until it
+    /// has as many as the codec could at most put out of order, up to 16,
+    /// which showed each a third of a second late. It comes after the two above only because those are what
     /// this was tried with: it was not installed where this was written,
     /// and has not decoded anything here.
     Libav,
@@ -552,7 +599,8 @@ const SOFTWARE_INPUT: &str = "d3d11download ! videoconvert n-threads=2 \
 /// sends them only when asked.
 const NO_KEYFRAMES_OF_ITS_OWN: u32 = i32::MAX as u32;
 /// The elements that give frames the size and the format they are encoded
-/// at.
+/// at. A Mac's screen arrives in both already, and passes through them
+/// untouched but for the moment after a change of size.
 #[cfg(not(windows))]
 const SIZING: &str = "videoconvert n-threads=4 ! videoscale add-borders=false n-threads=4";
 // A captured screen is on the graphics card already, and stays there all
@@ -602,7 +650,7 @@ pub enum ShareSource {
 
 /// A PipeWire video stream of a screen or a window. The desktop's
 /// ScreenCast portal hands these out once the user has picked what to share.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Debug, Clone)]
 pub struct ScreenSource {
     /// A connection to PipeWire that is allowed to see the stream. Without
@@ -613,7 +661,7 @@ pub struct ScreenSource {
     pub node: u32,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl ScreenSource {
     /// How often a screen that is not changing is sent again anyway.
     /// Someone who starts watching needs a frame to start from.
@@ -682,6 +730,34 @@ impl ScreenSource {
                 screen.set_property("window-handle", handle);
             }
         }
+    }
+}
+
+/// A display or a window of a Mac. The system asks the person at it, once,
+/// whether flowerchat may record the screen.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenSource {
+    /// The display with the menu bar.
+    MainDisplay,
+    /// A display by its place in the system's list of them, from zero.
+    DisplayNumber(u32),
+    /// A display by what the system knows it by (`CGDirectDisplayID`).
+    Display(u32),
+    /// A window by what the system knows it by (`CGWindowID`).
+    Window(u32),
+}
+
+#[cfg(target_os = "macos")]
+impl ScreenSource {
+    /// The element its frames come in through, named `screen`. The system
+    /// captures them and [`ScreenCapture`] puts them in, at the size they
+    /// are sent at and no more often than wanted.
+    ///
+    /// Only the newest frame waits here: one that the rest of the pipeline
+    /// has not taken by the time the next arrives is left out.
+    fn description(&self, _fps: u32) -> String {
+        "appsrc name=screen is-live=true format=time max-buffers=1 leaky-type=downstream".to_owned()
     }
 }
 
@@ -851,6 +927,11 @@ struct EncoderState {
     format: Option<(u32, u32, u32)>,
     /// The part of the pipeline that belongs to the codec in use.
     stage: EncodingStage,
+    /// What captures the screen on a Mac, which is told the size to
+    /// deliver: its frames arrive scaled, and the pipeline cannot tell the
+    /// size of the screen from them.
+    #[cfg(target_os = "macos")]
+    capture: Option<ScreenCapture>,
 }
 
 /// The elements that encode with one codec, between the sized frames and
@@ -954,15 +1035,31 @@ impl Encoder {
         let pace = by_name("pace")?;
         let stage = EncodingStage::new(settings.codec, software_only)?;
         stage.place(&pipeline, &size, &out)?;
+        #[cfg(not(target_os = "macos"))]
         if let ShareSource::Screen(screen) = source {
             screen.apply(&by_name("screen")?);
         }
+        #[cfg(target_os = "macos")]
+        let capture = match source {
+            ShareSource::Screen(screen) => {
+                let into = by_name("screen")?
+                    .downcast::<gst_app::AppSrc>()
+                    .map_err(|_| anyhow!("the screen's frames have no way in"))?;
+                Some(ScreenCapture::open(*screen, &into)?)
+            }
+            ShareSource::TestPicture { .. } => None,
+        };
         let state = Arc::new(Mutex::new(EncoderState {
             settings,
             software_only,
+            #[cfg(not(target_os = "macos"))]
             source: None,
+            #[cfg(target_os = "macos")]
+            source: capture.as_ref().map(ScreenCapture::source),
             format: None,
             stage,
+            #[cfg(target_os = "macos")]
+            capture,
         }));
         let counters = Arc::new(EncoderCounters::default());
         let events: Arc<dyn Fn(EncoderEvent) + Send + Sync> = Arc::new(events);
@@ -983,7 +1080,9 @@ impl Encoder {
                 };
                 if let Some(size) = weak_size.upgrade() {
                     let mut state = probe_state.lock().unwrap();
-                    state.source = Some((video.width(), video.height()));
+                    if !state.told_its_source() {
+                        state.source = Some((video.width(), video.height()));
+                    }
                     state.configure(&size);
                     drop(state);
                     probe_events(EncoderEvent::Format);
@@ -1072,7 +1171,42 @@ impl Encoder {
         this.pipeline
             .set_state(gst::State::Playing)
             .context("cannot start the video encoder")?;
+        #[cfg(target_os = "macos")]
+        this.capture()?;
         Ok(this)
+    }
+
+    /// Starts capturing the screen, if a screen is what is shared. The
+    /// pipeline runs by now: a frame gets its time from it on arrival.
+    #[cfg(target_os = "macos")]
+    fn capture(&self) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        // Says what size to capture at.
+        state.configure(&self.size);
+        let Some(capture) = &mut state.capture else {
+            return Ok(());
+        };
+        // Neither may keep the state alive: it holds the capture, which
+        // holds these.
+        let (weak_state, weak_size) = (Arc::downgrade(&self.state), self.size.downgrade());
+        let (resize_events, end_events) = (self.events.clone(), self.events.clone());
+        capture.start(
+            move |source| {
+                let (Some(state), Some(size)) = (weak_state.upgrade(), weak_size.upgrade()) else {
+                    return;
+                };
+                let mut state = state.lock().unwrap();
+                state.source = Some(source);
+                state.configure(&size);
+                drop(state);
+                resize_events(EncoderEvent::Format);
+            },
+            move |reason| {
+                end_events(EncoderEvent::Ended(Some(format!(
+                    "the system stopped capturing the screen: {reason}"
+                ))))
+            },
+        )
     }
 
     /// Changes the size, rate, bitrate or codec of what is sent, without a
@@ -1082,7 +1216,12 @@ impl Encoder {
         if state.settings == settings {
             return;
         }
-        let new_stage = if state.settings.codec == settings.codec {
+        // What the bitrate follows from, where the sharer has not set it.
+        let rate = |settings: &ShareSettings| (settings.kbps, settings.max_height, settings.fps);
+        let same_codec = state.settings.codec == settings.codec;
+        let stuck = state.stage.kind.keeps_its_first_rate(settings.codec)
+            && rate(&state.settings) != rate(&settings);
+        let new_stage = if same_codec && !stuck {
             None
         } else {
             EncodingStage::new(settings.codec, state.software_only)
@@ -1245,13 +1384,32 @@ impl EncoderState {
         let caps = caps.features([SIZED_MEMORY]);
         size.set_property("caps", caps.build());
         self.stage.kind.set_rate(encoder, kbps, fps);
+        #[cfg(target_os = "macos")]
+        if let Some(capture) = &self.capture {
+            capture.set_format(width, height, fps);
+        }
         debug!(?source, width, height, kbps, ?codec, kind = ?self.stage.kind, "encoder configured");
         self.format = Some((width, height, kbps));
+    }
+
+    /// Whether the source says how large its picture is by other means
+    /// than the frames it delivers.
+    fn told_its_source(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.capture.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 }
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        // Taken out first and let go of after: it waits for a frame that
+        // is being handled, which may be waiting for the state.
+        #[cfg(target_os = "macos")]
+        let capture = self.state.lock().unwrap().capture.take();
+        #[cfg(target_os = "macos")]
+        drop(capture);
         // The screen goes first, so that its thread is gone by the time
         // the other elements hand back the frames they still hold. See
         // `EncoderKind::description` for what happens otherwise.
@@ -2068,10 +2226,13 @@ mod tests {
             ),
             (
                 "av1enc",
-                "av1enc usage-profile=realtime cpu-used=10 lag-in-frames=0 keyframe-mode=disabled \n                 end-usage=q cq-level=50",
+                "av1enc usage-profile=realtime cpu-used=10 lag-in-frames=0 keyframe-mode=disabled \n                 end-usage=q min-quantizer=50 max-quantizer=50",
             ),
         ]
         .into_iter()
+        // On a Mac the first of them puts out one frame and no more, with
+        // these settings (SVT-AV1 4.3, GStreamer 1.28.10).
+        .filter(|(element, _)| !(cfg!(target_os = "macos") && *element == "svtav1enc"))
         .find(|(element, _)| element_exists(element));
         let (Some((_, encoder)), true) = (encoder, element_exists("dav1ddec")) else {
             eprintln!("nothing here to encode AV1 with, or no dav1d");
@@ -2158,9 +2319,13 @@ mod tests {
         }
         for choice in Codec::for_sharing(false) {
             let codec = choice.codec;
-            let hardware = element_exists(EncoderKind::Nvidia.element(codec));
-            assert_eq!(choice.software, !hardware, "{}", codec.label());
-            assert_eq!(choice.encoder == "NVENC", hardware, "{}", codec.label());
+            let hardware = [EncoderKind::Nvidia, EncoderKind::Apple]
+                .into_iter()
+                .find(|kind| element_exists(kind.element(codec)));
+            assert_eq!(choice.software, hardware.is_none(), "{}", codec.label());
+            if let Some(kind) = hardware {
+                assert_eq!(choice.encoder, kind.name(), "{}", codec.label());
+            }
         }
     }
 

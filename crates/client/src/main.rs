@@ -66,13 +66,17 @@ struct Args {
     share_test: Option<String>,
     /// Share a PipeWire video stream that is open to everyone, by its node
     /// id. Screens are not; the app asks the desktop for those.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[arg(long, value_name = "ID", conflicts_with = "share_test")]
     share_node: Option<u32>,
     /// Share a monitor, by its number from zero.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[arg(long, value_name = "NUMBER", conflicts_with = "share_test")]
     share_monitor: Option<u32>,
+    /// Share a window, by the number the system knows it by.
+    #[cfg(target_os = "macos")]
+    #[arg(long, value_name = "ID", conflicts_with_all = ["share_test", "share_monitor"])]
+    share_window: Option<u32>,
     /// Scale the shared picture down to this height if it is taller.
     /// Without it, or with 0, the picture is sent at the size it has.
     #[arg(long)]
@@ -134,10 +138,15 @@ async fn main() -> Result<()> {
         audio
     };
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let screen = args
         .share_node
         .map(|node| ScreenSource { remote: None, node });
+    #[cfg(target_os = "macos")]
+    let screen = args
+        .share_window
+        .map(ScreenSource::Window)
+        .or(args.share_monitor.map(ScreenSource::DisplayNumber));
     #[cfg(windows)]
     let screen = args.share_monitor.map(ScreenSource::MonitorNumber);
     let source = match (&args.share_test, screen) {
