@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "flowerchat-app"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -1625,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "flowerchat-client"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1658,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "flowerchat-protocol"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "flowerchat-server"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "axum",
  "flowerchat-protocol",
