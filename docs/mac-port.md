@@ -155,7 +155,7 @@ yearly fee).
 `.github/workflows/macos-app.yml` does the same on GitHub for a tag like
 `v0.1.0` and puts the disk image on the release, where the server finds
 it: the web page offers a `.dmg` as the download for macOS already. It
-has never run.
+first ran on 2027-01-01, from a branch, and took five minutes.
 
 ## Found on the way
 
