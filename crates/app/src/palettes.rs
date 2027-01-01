@@ -57,7 +57,7 @@ pub static ALL: [Palette; 24] = [
     },
     Palette {
         id: "flowerchat",
-        name: "Flowerchat",
+        name: "Nomad",
         light: false,
         colors: Colors {
             background: c(0x15171B),

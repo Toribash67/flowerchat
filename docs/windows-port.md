@@ -85,7 +85,7 @@ Found on the way:
   times in a few seconds of dragging. `DwmFlush` returns once per frame
   Windows composes, so timing it from another program shows it: 2 to 7
   such gaps in 6 seconds of resizing, in every one of 5 runs. In those
-  runs the desktop was also composed at flowerchat's pace (every 13 ms)
+  runs the desktop was also composed at Nomad's pace (every 13 ms)
   and not the monitor's (5.9 ms at 169 Hz) while the window was left
   alone, which looks like Windows putting our frames on the screen
   directly and the monitor following them; that part is a guess. Vulkan
@@ -126,7 +126,7 @@ Found on the way:
   bundle gained the `openh264`, `x265` and `libav` plugins for it and has
   not been built since: the size below is from before, and FFmpeg's and
   x265's libraries will add to it. x265 is under the GPL, which is why
-  flowerchat took the GPL for itself (`LICENSE`, version 3 or later).
+  Nomad took the GPL for itself (`LICENSE`, version 3 or later).
 
 Still to do:
 
@@ -138,7 +138,7 @@ Still to do:
   to hand it to egui, which is most of what a viewer's processor does
   (about half a core for 1440p at 60 fps). Drawing straight from the
   decoder's texture would need egui and GStreamer to share one.
-- Two copies of flowerchat on one machine record each other's side of the
+- Two copies of Nomad on one machine record each other's side of the
   call as stream sound. Windows leaves out one program, not two.
 - A viewer's decoder (`nvh264dec`) cannot hand its frames to Direct3D
   directly here ("D3D11 setup failed" at `GST_DEBUG=2`; it wants a CUDA
@@ -256,7 +256,7 @@ $env:PKG_CONFIG_PATH = "$gst\lib\pkgconfig"
 
 ## The installer
 
-`installer\build.ps1` makes `target\installer\flowerchat-VERSION-setup.exe`,
+`installer\build.ps1` makes `target\installer\Nomad-VERSION-setup.exe`,
 16 MB, which is all a friend needs. It also needs Inno Setup 6
 (`winget install JRSoftware.InnoSetup`). In three steps:
 
@@ -267,8 +267,8 @@ $env:PKG_CONFIG_PATH = "$gst\lib\pkgconfig"
   tables: 56 MB in `target\bundle`, of GStreamer's 1.1 GB. A pipeline that
   gains an element from another plugin needs that plugin added to the list
   at the top of the script, or it works here and fails for everyone else.
-- `flowerchat.iss` wraps that folder. Installing asks for an
-  administrator, puts flowerchat under Program Files with a Start menu
+- `nomad.iss` wraps that folder. Installing asks for an
+  administrator, puts Nomad under Program Files with a Start menu
   entry, and tells the firewall to let others reach it. `/CURRENTUSER` on
   the installer's command line installs for one person without asking.
 
@@ -367,7 +367,7 @@ on Windows too.
   Linux-only. `screens_are_shared_and_watched_through_the_interface` fails
   about one run in eight at "frames arrive"; that was there before the
   port and is not understood.
-- The CLI (`flowerchat-cli`) prints once a second with `--stats`;
+- The CLI (`nomad-chat-cli`) prints once a second with `--stats`;
   `--watch` watches every share without showing it; `--lose N` drops that
   percentage of arriving packets.
 - Rendering tests and the app need a GPU backend for wgpu; on Windows that
@@ -400,7 +400,7 @@ that is put off until it happens.
 
 ## A possible order of work
 
-1. Build the workspace on Windows and get `flowerchat-cli --test-tone
+1. Build the workspace on Windows and get `nomad-chat-cli --test-tone
    --measure --share-test 1920x1080` talking to a second copy with
    `--watch`. That proves GStreamer, WebRTC and NVENC without touching any
    of the replacements.

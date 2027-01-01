@@ -463,8 +463,8 @@ mod portal {
             return Ok(());
         }
         Err(
-            "flowerchat is not allowed to record the screen (System Settings, Privacy & \
-             Security, Screen & System Audio Recording; then start flowerchat again)"
+            "Nomad is not allowed to record the screen (System Settings, Privacy & \
+             Security, Screen & System Audio Recording; then start Nomad again)"
                 .into(),
         )
     }

@@ -1,4 +1,4 @@
-//! Signaling messages exchanged between flowerchat clients and the server.
+//! Signaling messages exchanged between Nomad clients and the server.
 //!
 //! The server only handles room membership and relays `signal` payloads
 //! between peers in the same room. The payload itself (SDP descriptions and

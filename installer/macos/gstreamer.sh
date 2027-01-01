@@ -4,7 +4,7 @@
 # installed, so no administrator is asked for, and a GStreamer from
 # Homebrew is left as it is.
 #
-# This is the build that goes into flowerchat.app, and not Homebrew's,
+# This is the build that goes into Nomad.app, and not Homebrew's,
 # because its libraries find each other from wherever they are put, they
 # run on Macs older than the one they were built on, and it has the plugin
 # that takes the echo out of a call (webrtcdsp), which Homebrew's lacks.

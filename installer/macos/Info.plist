@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  What macOS reads about flowerchat.app. bundle.sh puts the version in.
+  What macOS reads about Nomad.app. bundle.sh puts the version in.
 
   The identifier is the name the Linux desktop file and the Windows
   installer go by. macOS keeps what it has been allowed (the microphone,
@@ -13,15 +13,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>flowerchat</string>
+    <string>Nomad</string>
     <key>CFBundleDisplayName</key>
-    <string>flowerchat</string>
+    <string>Nomad</string>
     <key>CFBundleIdentifier</key>
     <string>se.flowerboi.flowerchat</string>
     <key>CFBundleExecutable</key>
-    <string>flowerchat</string>
+    <string>nomad-chat</string>
     <key>CFBundleIconFile</key>
-    <string>flowerchat</string>
+    <string>Nomad</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -37,8 +37,8 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>flowerchat sends what the microphone hears to the people in the room you have joined.</string>
+    <string>Nomad sends what the microphone hears to the people in the room you have joined.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>flowerchat connects straight to people in the room who are on the same network as you.</string>
+    <string>Nomad connects straight to people in the room who are on the same network as you.</string>
 </dict>
 </plist>

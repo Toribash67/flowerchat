@@ -1,4 +1,4 @@
-//! The flowerchat window: connects the views to a session.
+//! The Nomad window: connects the views to a session.
 //NICE!
 // On Windows, a program is given a console window unless it says it has
 // windows of its own. Builds for trying things out keep the console, which
@@ -48,7 +48,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// Voice chat for a small group of friends.
 #[derive(Parser)]
-#[command(name = "flowerchat", version)]
+#[command(name = "nomad-chat", version)]
 struct Args {
     /// Name to join with, instead of the one used last time.
     #[arg(long)]
@@ -670,7 +670,7 @@ impl App {
             return;
         };
         let viewport = egui::ViewportBuilder::default()
-            .with_title(format!("{name}'s screen · flowerchat"))
+            .with_title(format!("{name}'s screen · Nomad"))
             .with_app_id("flowerchat")
             .with_inner_size([1280.0, 720.0])
             .with_transparent(COMPOSED);
@@ -1096,7 +1096,7 @@ fn sentence(error: &str) -> String {
 /// as it comes, so it stood larger than every icon beside it: those leave
 /// a margin, 100 of every 1024 pixels on each side. Here it gets the same.
 ///
-/// Started from `flowerchat.app` none is set at all, and the Dock keeps
+/// Started from `Nomad.app` none is set at all, and the Dock keeps
 /// the app's own icon, which macOS has shaped like the others.
 #[cfg(target_os = "macos")]
 fn dock_icon(icon: egui::IconData) -> egui::IconData {
@@ -1151,7 +1151,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("flowerchat")
+            .with_title("Nomad")
             .with_app_id("flowerchat")
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([340.0, 480.0])
@@ -1177,7 +1177,7 @@ fn main() -> anyhow::Result<()> {
             Dx12SwapchainKind::from_env().unwrap_or(Dx12SwapchainKind::DxgiFromVisual);
     }
     eframe::run_native(
-        "flowerchat",
+        "nomad-chat",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc, args)?))),
     )

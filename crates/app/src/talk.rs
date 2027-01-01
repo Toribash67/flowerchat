@@ -377,7 +377,7 @@ mod portal {
     use super::Talk;
 
     pub async fn listen(_: &Talk, _: &(impl Fn() + Sync)) -> Result<(), String> {
-        Err("flowerchat cannot register one on this system yet".to_owned())
+        Err("Nomad cannot register one on this system yet".to_owned())
     }
 }
 

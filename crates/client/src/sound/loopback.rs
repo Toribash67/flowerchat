@@ -5,7 +5,7 @@
 //! ourselves, so the people in the call do not get their own voices back.
 //! That takes Windows 10 from build 20348, or Windows 11.
 //!
-//! Another copy of flowerchat on the same machine is a program like any
+//! Another copy of Nomad on the same machine is a program like any
 //! other here, and its side of the call is recorded.
 
 use anyhow::Result;

@@ -1,4 +1,4 @@
-//! The flowerchat desktop interface: a model of the room, a theme, and views
+//! The Nomad desktop interface: a model of the room, a theme, and views
 //! that draw one with the other.
 
 pub mod code;

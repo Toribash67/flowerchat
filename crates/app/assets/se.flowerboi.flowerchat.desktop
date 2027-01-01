@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=flowerchat
+Name=Nomad
 Comment=Voice chat for a small group of friends
-Exec=flowerchat
+Exec=nomad-chat
 Icon=se.flowerboi.flowerchat
 Terminal=false
 Categories=Network;Chat;

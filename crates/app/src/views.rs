@@ -1770,7 +1770,7 @@ fn send_voice(ui: &mut Ui, env: &Env<'_>, state: &mut UiState) {
             GlobalKey::Registering => Some("Asking the system for a shortcut…".to_owned()),
             GlobalKey::Ready { trigger } if trigger.is_empty() => Some(
                 "Works while this window has focus. For everywhere else, bind \
-                 flowerchat's “push-to-talk” shortcut in your desktop's settings."
+                 Nomad's “push-to-talk” shortcut in your desktop's settings."
                     .to_owned(),
             ),
             GlobalKey::Ready { trigger } => Some(format!(
@@ -1964,7 +1964,7 @@ fn popup_frame() -> Frame {
 /// The name of the app, and beside it the button for its colours.
 fn app_name(ui: &mut Ui, settings: &mut Settings) {
     row(ui, theme::CONTROL_HEIGHT, |ui| {
-        ui.label(strong("flowerchat").color(theme::colors().muted));
+        ui.label(strong("Nomad").color(theme::colors().muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             palette_picker(ui, settings);
         });
@@ -2254,7 +2254,7 @@ fn share_settings(ui: &mut Ui, room: &RoomModel, settings: &mut Settings, codecs
         let hint = if choice.software {
             format!(
                 "{} is encoded by {} on the processor here, for want of a graphics \
-                 card that flowerchat can use for it. That takes longer, and may not \
+                 card that Nomad can use for it. That takes longer, and may not \
                  keep up with a large picture.",
                 codec.label(),
                 choice.encoder

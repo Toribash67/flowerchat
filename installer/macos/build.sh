@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds what a friend with a Mac needs, from scratch: the programs, the
 # app around them and the disk image the app is handed out in. The result
-# is target/macos/flowerchat-VERSION-ARCH.dmg, with flowerchat.app beside
+# is target/macos/Nomad-VERSION-ARCH.dmg, with Nomad.app beside
 # it. Whoever opens the image drags the app onto the Applications folder
 # shown next to it.
 #
@@ -33,11 +33,11 @@ GSTREAMER=$gstreamer "$here/bundle.sh"
 # kind of Mac it is for: the page that offers it tells two images apart by
 # their names.
 version=$(cd "$root" && cargo pkgid -p flowerchat-app | sed 's/.*[#@]//')
-image=$root/target/macos/flowerchat-$version-$(uname -m).dmg
+image=$root/target/macos/Nomad-$version-$(uname -m).dmg
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
-ditto "$root/target/macos/flowerchat.app" "$staging/flowerchat.app"
+ditto "$root/target/macos/Nomad.app" "$staging/Nomad.app"
 ln -s /Applications "$staging/Applications"
-hdiutil create -quiet -ov -volname flowerchat -srcfolder "$staging" -format UDZO "$image"
+hdiutil create -quiet -ov -volname Nomad -srcfolder "$staging" -format UDZO "$image"
 
 echo "$image ($(du -m "$image" | cut -f1) MB)"

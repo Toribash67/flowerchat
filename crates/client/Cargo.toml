@@ -42,5 +42,5 @@ axum = "0.8.9"
 flowerchat-server = { path = "../server" }
 
 [[bin]]
-name = "flowerchat-cli"
+name = "nomad-chat-cli"
 path = "src/main.rs"

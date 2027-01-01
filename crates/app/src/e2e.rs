@@ -184,7 +184,7 @@ fn audio_settings_work_through_the_interface() {
 
     let microphone = format!("{MICROPHONE}.monitor");
     let args = Args::parse_from([
-        "flowerchat",
+        "nomad-chat",
         "--name",
         "robin",
         "--room",
@@ -363,7 +363,7 @@ fn rooms_are_joined_and_changed_from_the_list() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let url = serve_rooms(&runtime, &["lounge", "games"]);
     let args = Args::parse_from([
-        "flowerchat",
+        "nomad-chat",
         "--name",
         "robin",
         "--server",
@@ -490,7 +490,7 @@ fn screens_are_shared_and_watched_through_the_interface() {
     });
 
     let args = Args::parse_from([
-        "flowerchat",
+        "nomad-chat",
         "--name",
         "robin",
         "--room",
@@ -760,7 +760,7 @@ fn what_to_share_is_chosen_in_the_window() {
         url
     });
     let args = Args::parse_from([
-        "flowerchat",
+        "nomad-chat",
         "--name",
         "robin",
         "--room",

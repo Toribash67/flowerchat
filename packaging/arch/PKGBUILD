@@ -6,13 +6,13 @@
 # The version is the app's, from crates/app/Cargo.toml. A tag like v0.1.0
 # also builds it on GitHub and attaches it to the release.
 
-pkgname=flowerchat
+pkgname=nomad-chat
 pkgver=0.5.0
 pkgrel=1
 pkgdesc='Voice chat and screen sharing for a small group of friends'
 arch=('x86_64')
 url='https://github.com/Toribash67/flowerchat'
-# The fonts flowerchat carries are under the SIL Open Font License.
+# The fonts Nomad carries are under the SIL Open Font License.
 license=('GPL-3.0-or-later' 'OFL-1.1')
 depends=(
   'gcc-libs' 'glibc' 'glib2' 'openssl'
@@ -33,6 +33,9 @@ depends=(
   'libx11' 'libxcursor' 'libxi' 'libxrandr'
 )
 makedepends=('cargo' 'pkgconf')
+# What this was called up to 0.4.2.
+conflicts=('flowerchat')
+replaces=('flowerchat')
 optdepends=(
   'nvidia-utils: sharing and watching screens on the graphics card (NVENC and NVDEC)'
   'gst-plugin-dav1d: a quicker way to watch AV1 without a graphics card that decodes it'
@@ -64,8 +67,8 @@ build() {
 
 package() {
   local target="$srcdir/target/release"
-  install -Dm755 "$target/flowerchat" "$pkgdir/usr/bin/flowerchat"
-  install -Dm755 "$target/flowerchat-cli" "$pkgdir/usr/bin/flowerchat-cli"
+  install -Dm755 "$target/nomad-chat" "$pkgdir/usr/bin/nomad-chat"
+  install -Dm755 "$target/nomad-chat-cli" "$pkgdir/usr/bin/nomad-chat-cli"
 
   # The launcher entry, under exactly this name: the desktop gives the
   # push-to-talk shortcut only to apps it can identify by it.

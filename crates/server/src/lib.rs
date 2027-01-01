@@ -1,9 +1,9 @@
-//! flowerchat signaling server.
+//! Nomad signaling server.
 //!
 //! Keeps track of who is in which room and relays WebRTC signaling between
 //! peers. Media never passes through here.
 //!
-//! It also serves the web page: a smaller flowerchat that talks and chats
+//! It also serves the web page: a smaller Nomad that talks and chats
 //! from the browser, and links to the installers of the latest release.
 
 pub mod invites;

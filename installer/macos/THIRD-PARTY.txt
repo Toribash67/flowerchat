@@ -1,4 +1,4 @@
-flowerchat is free software under the GNU General Public License, version 3
+Nomad is free software under the GNU General Public License, version 3
 or later: see LICENSE.txt. Its source code is at
 
     https://github.com/Toribash67/flowerchat

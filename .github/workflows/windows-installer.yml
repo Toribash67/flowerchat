@@ -54,7 +54,7 @@ jobs:
       - name: Keep installer
         uses: actions/upload-artifact@v4
         with:
-          name: flowerchat-setup
+          name: nomad-setup
           path: target/installer/*.exe
           if-no-files-found: error
 

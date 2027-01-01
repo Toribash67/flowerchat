@@ -734,7 +734,7 @@ impl ScreenSource {
 }
 
 /// A display or a window of a Mac. The system asks the person at it, once,
-/// whether flowerchat may record the screen.
+/// whether Nomad may record the screen.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenSource {

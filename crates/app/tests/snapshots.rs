@@ -818,7 +818,7 @@ fn share_choices() -> Choices {
             choice(10, "Rocket League (64-bit, DX11, Cooked)", "RocketLeague"),
             choice(
                 11,
-                "video.rs - flowerchat - Visual Studio Code and a title that goes on for a while",
+                "video.rs - Nomad - Visual Studio Code and a title that goes on for a while",
                 "Code",
             ),
             choice(12, "Inbox - Mozilla Firefox", "firefox"),

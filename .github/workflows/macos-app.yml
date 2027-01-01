@@ -36,7 +36,7 @@ jobs:
       - name: Keep disk image
         uses: actions/upload-artifact@v4
         with:
-          name: flowerchat-macos
+          name: nomad-macos
           path: target/macos/*.dmg
           if-no-files-found: error
 

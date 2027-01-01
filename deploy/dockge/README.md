@@ -67,7 +67,7 @@ the file when it changes, which a mount of a single file does not allow.
 
 ## nginx
 
-Unlike Sengoku Jidai, which polls over plain HTTP, flowerchat keeps a
+Unlike Sengoku Jidai, which polls over plain HTTP, Nomad keeps a
 WebSocket open for as long as someone is in a room. The proxy has to pass
 the upgrade on, or joining fails:
 

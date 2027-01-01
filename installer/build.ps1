@@ -1,6 +1,6 @@
 # Builds the Windows installer from scratch: the programs, the folder they
 # run from, and the installer around it. The result is
-# target\installer\flowerchat-VERSION-setup.exe.
+# target\installer\Nomad-VERSION-setup.exe.
 #
 # Needs Rust, GStreamer 1.28 (MSVC) and Inno Setup 6; docs/windows-port.md
 # says how each was installed.
@@ -29,8 +29,8 @@ $iscc = @(
     "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup 6 is not installed' }
-& $iscc /Q "/DVersion=$version" "$PSScriptRoot\flowerchat.iss"
+& $iscc /Q "/DVersion=$version" "$PSScriptRoot\nomad.iss"
 if ($LASTEXITCODE -ne 0) { throw 'the installer could not be made' }
 
-Get-Item "$root\target\installer\flowerchat-$version-setup.exe" |
+Get-Item "$root\target\installer\Nomad-$version-setup.exe" |
     ForEach-Object { '{0} ({1:N0} MB)' -f $_.FullName, ($_.Length / 1MB) }

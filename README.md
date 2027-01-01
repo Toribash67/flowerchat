@@ -1,14 +1,20 @@
-# flowerchat
+# Nomad
 
 Peer-to-peer voice chat and screen sharing for a small group of friends.
 Media flows directly between peers over WebRTC; the server only helps them
 find each other.
 
+Up to version 0.4.2 this was called flowerchat. The repository, the crates,
+the server's program, image and settings, and the name desktops know the app
+by (`se.flowerboi.flowerchat`) still are, so that servers keep running and
+apps keep their settings. The programs are `nomad-chat` and
+`nomad-chat-cli`, and not `nomad`, which is a command of HashiCorp's.
+
 ## Layout
 
 - `crates/protocol`: the signaling messages shared by server and clients.
 - `crates/server`: the signaling server. It also serves the web page: a
-  smaller flowerchat for the browser, and the downloads of the app.
+  smaller Nomad for the browser, and the downloads of the app.
 - `crates/client`: the client engine (signaling, calls, audio, screen
   sharing) and a command-line client built on it.
 - `crates/app`: the desktop app, a window on top of the same engine.
@@ -77,7 +83,7 @@ An invite is a secret like a password, and as safe as the way it was sent.
 
 ### The web page
 
-The page is flowerchat for those who have not installed it, or are not at
+The page is Nomad for those who have not installed it, or are not at
 their own computer: voice and chat with whoever is in a room, app or
 browser, with messages drawn as Markdown and files passed straight between
 people as in the app, a volume per person with the same figures for each
@@ -156,11 +162,11 @@ says so; `docs/windows-port.md` and `docs/mac-port.md` have how to build
 there and what is still missing.
 
 On Windows nobody but a developer needs any of that: `installer\build.ps1`
-makes one installer that brings along the parts of GStreamer flowerchat
+makes one installer that brings along the parts of GStreamer Nomad
 uses.
 
 The same goes for a Mac: `installer/macos/build.sh` makes a disk image
-with `flowerchat.app` in it, to be dragged to the Applications folder,
+with `Nomad.app` in it, to be dragged to the Applications folder,
 which brings its GStreamer along. macOS holds back a copy that was
 downloaded until its owner allows it; `docs/mac-port.md` says how.
 
@@ -263,7 +269,7 @@ default, and is used again when it comes back. The name, room, server and
 audio settings are remembered between runs.
 
 The palette button beside the app's name, or in the bar at the top of a
-narrow window, changes the colours of the interface: flowerchat's own, the
+narrow window, changes the colours of the interface: Nomad's own, the
 Gruvbox, One Half, Monokai and Catppuccin families, and a dozen more. A
 click on one applies it at once and leaves the list open, so that they can
 be tried one after the other. The choice is remembered too. A new palette
@@ -282,7 +288,7 @@ nothing by itself: a share shows up for the others as a Watch button in the
 Screen column, and the picture goes only to those who press it. It is
 encoded once, however many watch.
 
-On Windows, where any program may look at the screen, flowerchat asks
+On Windows, where any program may look at the screen, Nomad asks
 itself: a panel over the window lists the screens with their sizes and the
 open windows with their programs, and a click on one starts the share.
 Under them are the settings of the share. Escape or "Cancel" closes it.
@@ -291,7 +297,7 @@ Minimized windows are not listed, because they have no picture to send.
 On a Mac the same panel lists the screens and the windows, those on the
 screen first and then those that are minimized or on another desktop,
 which can be shared all the same. The first time, macOS asks whether
-flowerchat may record the screen, and wants flowerchat started again once
+Nomad may record the screen, and wants Nomad started again once
 that is allowed; until then no windows are listed.
 
 Watching opens the screen in the middle of the window, with the people on
@@ -338,14 +344,14 @@ frame, and who watches.
 resolution and the frame rate when starting the app.
 
 With "With sound" ticked, viewers also hear what the machine plays: games,
-videos, music, whatever starts while sharing. What flowerchat itself plays
+videos, music, whatever starts while sharing. What Nomad itself plays
 is left out, so nobody gets the call back, and the microphone is not part
 of it either. The sound travels as a stream of its own, in stereo, and each
 viewer sets its volume apart from the voices, under the picture. For this,
-flowerchat opens a recording stream in PipeWire and connects every other
+Nomad opens a recording stream in PipeWire and connects every other
 program's playback to it, with PipeWire's own `pw-dump` and `pw-link`. Of a
 surround mix, only the front channels are taken. On Windows, the system
-records what plays and leaves flowerchat out, which takes Windows 11 or a
+records what plays and leaves Nomad out, which takes Windows 11 or a
 late build of Windows 10. A Mac does the same, under the leave it gives to
 record the screen.
 
@@ -377,7 +383,7 @@ install -Dm644 crates/app/assets/se.flowerboi.flowerchat.desktop \
     ~/.local/share/applications/se.flowerboi.flowerchat.desktop
 ```
 
-Its `Exec` line assumes `flowerchat` is on the `PATH`; change it if not.
+Its `Exec` line assumes `nomad-chat` is on the `PATH`; change it if not.
 Without the entry, the audio panel says that the desktop does not know the
 app, and only the key chosen in the window works.
 
@@ -490,7 +496,7 @@ The app and the command-line client reach a server behind TLS with a
 
 ## Licence
 
-flowerchat is free software under the GNU General Public License, version 3
+Nomad is free software under the GNU General Public License, version 3
 or later: see `LICENSE`. Version 3 and not 2, because some of what it is
 built on is under the Apache License 2.0, which only goes together with
 the later one. The font the app carries, Inter, is under the SIL Open Font

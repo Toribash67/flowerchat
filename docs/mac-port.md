@@ -18,7 +18,7 @@ cargo run -p flowerchat-app
 no connection to another peer can be made (`nicesrc` is missing).
 
 The first use of the microphone and the first share of a screen make macOS
-ask for permission. It gives it to the program that started flowerchat,
+ask for permission. It gives it to the program that started Nomad,
 which from a terminal is the terminal, and wants that program started
 again after a screen has been allowed. The leave to record the screen
 covers the windows and the sound of a share as well.
@@ -83,8 +83,8 @@ scaled one: see `copied`) and the encoder.
 
 ## The app
 
-`installer/macos/build.sh` makes `target/macos/flowerchat.app` and, around
-it, `target/macos/flowerchat-VERSION-arm64.dmg`, 42 MB, which is all a
+`installer/macos/build.sh` makes `target/macos/Nomad.app` and, around
+it, `target/macos/Nomad-VERSION-arm64.dmg`, 42 MB, which is all a
 friend needs: opening it shows the app beside the Applications folder, to
 be dragged there. It needs Rust and Xcode's command line tools, and
 nothing from Homebrew. In four steps:
@@ -134,7 +134,7 @@ with nothing in their environment and a home folder of their own, shared
 the screen at 60 fps (9 ms to encode, 6 ms to decode, 87 ms for voice), and
 `DYLD_PRINT_LIBRARIES` showed every library loaded from inside the app or
 from macOS, none from Homebrew. The app was opened as Finder opens it
-(`open flowerchat.app`): macOS knew it as `se.flowerboi.flowerchat`, the
+(`open Nomad.app`): macOS knew it as `se.flowerboi.flowerchat`, the
 window listed the rooms of a local server, and the microphone meter moved.
 The disk image was opened and the app in it had a signature that holds.
 Not checked: dragging it to Applications and starting it from there, a
@@ -146,7 +146,7 @@ The app is signed by nobody, which is enough where it was built. A copy
 that was downloaded is held back by macOS ("Apple could not verify..."):
 its owner has to allow it once, under Privacy & Security in System
 Settings ("Open Anyway"), or with `xattr -dr com.apple.quarantine
-/Applications/flowerchat.app`. macOS also ties what it has allowed (the
+/Applications/Nomad.app`. macOS also ties what it has allowed (the
 microphone, recording the screen) to the exact build, so every new
 version asks again. Both go away with a signature from a developer Apple
 knows and Apple's check of the app (a Developer ID and notarization, at a
@@ -174,7 +174,7 @@ has never run.
   start of something new, at which `level` starts counting again. And by
   its source it looks up what the speakers played at the microphone's
   time, which for a microphone at zero is long gone, so that echo would
-  have been cancelled against silence. flowerchat now gives the buffers
+  have been cancelled against silence. Nomad now gives the buffers
   their times itself (`audio::stamp`), and the meter moves.
 - The Mac's decoder is left out. Through GStreamer (`vtdec`) it holds
   frames back until it has as many as the codec could put out of order: up
@@ -217,7 +217,7 @@ has never run.
 
 ## Still to do
 
-- Two copies of flowerchat on one machine record each other's side of the
+- Two copies of Nomad on one machine record each other's side of the
   call as stream sound, as on Windows: the system leaves out one program.
 - ScreenCaptureKit can leave our own window out of a shared screen, and
   can capture one program's windows together. Neither is used.

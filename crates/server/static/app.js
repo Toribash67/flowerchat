@@ -1,4 +1,4 @@
-// flowerchat in the browser: voice, text chat and files with the people in
+// Nomad in the browser: voice, text chat and files with the people in
 // a room, whether they use the app or a browser. Screens are not shared or
 // watched here; the page says who shares one, and where to get the app for
 // it.
@@ -640,7 +640,7 @@ function leave(reason) {
   $('lobby-audio').append($('audio-panel'));
   $('join-button').disabled = false;
   showJoinError(reason || null);
-  document.title = 'flowerchat';
+  document.title = 'Nomad';
   renderMic();
   renderRooms();
 }
@@ -1094,7 +1094,7 @@ function chatShown() {
 function renderUnread() {
   $('unread').hidden = unread === 0;
   $('unread').textContent = unread;
-  document.title = unread ? `(${unread}) ${call.room} · flowerchat` : `${call.room} · flowerchat`;
+  document.title = unread ? `(${unread}) ${call.room} · Nomad` : `${call.room} · Nomad`;
 }
 
 function clearUnread() {
@@ -2322,7 +2322,7 @@ function render() {
   const sending = peers.map((peer) => peer.stats.sendingKbps).filter((kbps) => typeof kbps === 'number');
   setText($('me-sending'), sending.length && !call.muted ? `${Math.round(Math.max(...sending))} kbps` : '–');
   renderMe();
-  if (!unread) document.title = `${call.room} · flowerchat`;
+  if (!unread) document.title = `${call.room} · Nomad`;
 }
 
 // Levels: the meters and who is speaking, a few times a second.

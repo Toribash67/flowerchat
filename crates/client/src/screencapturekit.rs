@@ -9,7 +9,7 @@
 //! ourselves left out. It is not part of GStreamer, so it is called from
 //! here, and what it delivers is put into an `appsrc`.
 //!
-//! The system asks the person at the Mac, once, whether flowerchat may
+//! The system asks the person at the Mac, once, whether Nomad may
 //! record the screen. That covers the sound as well.
 
 use std::ptr::NonNull;

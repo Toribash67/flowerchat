@@ -4,7 +4,7 @@
 //! leaves out what this process plays when asked to, so the people in the
 //! call do not get their own voices back. See `crate::screencapturekit`.
 //!
-//! Another copy of flowerchat on the same machine is a program like any
+//! Another copy of Nomad on the same machine is a program like any
 //! other here, and its side of the call is recorded.
 
 use anyhow::{Result, anyhow};

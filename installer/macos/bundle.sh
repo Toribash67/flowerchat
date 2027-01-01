@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gathers flowerchat and the parts of GStreamer it uses into flowerchat.app,
+# Gathers Nomad and the parts of GStreamer it uses into Nomad.app,
 # which runs on a Mac with nothing else installed:
 #
 #   Contents/MacOS/                  the programs
@@ -26,7 +26,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 gstreamer=${GSTREAMER:-/Library/Frameworks/GStreamer.framework/Versions/1.0}
 programs=${PROGRAMS:-$root/target/macos/release}
-out=${OUT:-$root/target/macos/flowerchat.app}
+out=${OUT:-$root/target/macos/Nomad.app}
 
 # The plugins behind every element the pipelines name, and behind the ones
 # webrtcbin builds by itself (dtls, srtp, sctp). When a pipeline gains an
@@ -90,7 +90,7 @@ place "$gstreamer/libexec/gstreamer-1.0/gst-plugin-scanner" \
 
 # The programs ask for GStreamer by `@rpath` too, and are told here where
 # that is from where they are.
-for program in flowerchat flowerchat-cli; do
+for program in nomad-chat nomad-chat-cli; do
     cp "$programs/$program" "$contents/MacOS/$program"
     install_name_tool -add_rpath @executable_path/../lib "$contents/MacOS/$program"
     needs "$contents/MacOS/$program"
@@ -104,11 +104,11 @@ plutil -lint -s "$contents/Info.plist"
 # The icon the window has, with the margin an icon has on a Mac: see
 # icon.swift. The picture is 512 pixels wide, so the largest size is made
 # by enlarging it.
-iconset=$(mktemp -d)/flowerchat.iconset
+iconset=$(mktemp -d)/Nomad.iconset
 mkdir "$iconset"
 swiftc -O "$here/icon.swift" -o "$(dirname "$iconset")/icon"
 "$(dirname "$iconset")/icon" "$root/crates/app/assets/icon.png" "$iconset"
-iconutil --convert icns --output "$contents/Resources/flowerchat.icns" "$iconset"
+iconutil --convert icns --output "$contents/Resources/Nomad.icns" "$iconset"
 rm -rf "$(dirname "$iconset")"
 
 cp "$here/THIRD-PARTY.txt" "$contents/Resources/"
@@ -133,7 +133,7 @@ sign() {
 find "$contents/lib" "$contents/libexec" -type f | while read -r file; do
     sign "$file"
 done
-sign "$contents/MacOS/flowerchat-cli"
+sign "$contents/MacOS/nomad-chat-cli"
 sign "$out"
 rm -f "$said"
 codesign --verify --deep --strict "$out"

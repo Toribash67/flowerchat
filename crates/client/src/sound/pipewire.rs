@@ -24,12 +24,12 @@ use tracing::{debug, warn};
 
 /// Programs whose playback is never collected: other copies of ourselves on
 /// this machine, which play the same call.
-const OUR_BINARIES: [&str; 2] = ["flowerchat", "flowerchat-cli"];
+const OUR_BINARIES: [&str; 2] = ["nomad-chat", "nomad-chat-cli"];
 
 /// The element that records what is collected, named `capture`.
 pub(super) fn description() -> String {
     "pipewiresrc name=capture autoconnect=false provide-clock=false \
-     do-timestamp=true client-name=flowerchat"
+     do-timestamp=true client-name=nomad-chat"
         .to_owned()
 }
 
@@ -38,7 +38,7 @@ pub(super) fn collect(capture: &gst::Element) -> Result<Collector> {
     let node = unique_node_name();
     let properties = gst::Structure::builder("props")
         .field("node.name", node.as_str())
-        .field("node.description", "flowerchat stream sound")
+        .field("node.description", "Nomad stream sound")
         .field("media.class", "Stream/Input/Audio")
         .build();
     capture.set_property("stream-properties", properties);
@@ -49,7 +49,7 @@ pub(super) fn collect(capture: &gst::Element) -> Result<Collector> {
 fn unique_node_name() -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     format!(
-        "flowerchat-stream-sound-{}-{}",
+        "nomad-chat-stream-sound-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )
@@ -316,7 +316,7 @@ mod tests {
     fn graph() -> Graph {
         let mut graph = Graph::new("capture", 500);
         for object in [
-            node(10, "capture", "Stream/Input/Audio", 500, "flowerchat"),
+            node(10, "capture", "Stream/Input/Audio", 500, "nomad-chat"),
             port(11, 10, "input", "FL"),
             port(12, 10, "input", "FR"),
             node(20, "game", "Stream/Output/Audio", 700, "game"),
@@ -324,7 +324,7 @@ mod tests {
             port(22, 20, "output", "FR"),
             node(30, "bell", "Stream/Output/Audio", 701, "notify"),
             port(31, 30, "output", "MONO"),
-            node(40, "call", "Stream/Output/Audio", 500, "flowerchat"),
+            node(40, "call", "Stream/Output/Audio", 500, "nomad-chat"),
             port(41, 40, "output", "FL"),
             node(50, "microphone", "Stream/Input/Audio", 702, "recorder"),
             port(51, 50, "input", "FL"),
@@ -352,7 +352,7 @@ mod tests {
             "other call",
             "Stream/Output/Audio",
             900,
-            "flowerchat",
+            "nomad-chat",
         ));
         graph.update(&port(61, 60, "output", "FL"));
         assert!(graph.missing().iter().all(|(output, _)| *output != 61));
@@ -376,7 +376,7 @@ mod tests {
         let mut graph = graph();
         graph.update(
             &json!({ "id": 70, "type": "PipeWire:Interface:Client", "info": {
-                "props": { "pipewire.sec.pid": 500, "application.process.binary": "flowerchat" },
+                "props": { "pipewire.sec.pid": 500, "application.process.binary": "nomad-chat" },
             }}),
         );
         graph.update(

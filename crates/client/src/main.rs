@@ -17,9 +17,9 @@ use tokio::sync::mpsc::unbounded_channel;
 /// Stands in for "never" when no --duration is given.
 const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
-/// Voice chat client for flowerchat, without a window.
+/// Voice chat client for Nomad, without a window.
 #[derive(Parser)]
-#[command(name = "flowerchat-cli", version)]
+#[command(name = "nomad-chat-cli", version)]
 struct Args {
     /// Name shown to the others in the room.
     #[arg(long)]

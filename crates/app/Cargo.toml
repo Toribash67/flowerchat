@@ -56,5 +56,5 @@ tokio = { version = "1.54.1", features = ["net"] }
 egui_kittest = { version = "0.36", features = ["wgpu", "snapshot", "eframe"] }
 
 [[bin]]
-name = "flowerchat"
+name = "nomad-chat"
 path = "src/main.rs"

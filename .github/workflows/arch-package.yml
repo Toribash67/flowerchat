@@ -61,7 +61,7 @@ jobs:
       - name: Check that it runs
         run: |
           pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
-          flowerchat-cli --help > /dev/null
+          nomad-chat-cli --help > /dev/null
           # The parts of GStreamer a call and a share go through.
           for element in webrtcbin nicesrc dtlssrtpenc sctpenc opusenc opusdec \
               rtpopuspay rtpopusdepay webrtcdsp level volume audiomixer \
@@ -73,7 +73,7 @@ jobs:
       - name: Keep package
         uses: actions/upload-artifact@v4
         with:
-          name: flowerchat-arch
+          name: nomad-arch
           path: packaging/arch/*.pkg.tar.zst
           if-no-files-found: error
 

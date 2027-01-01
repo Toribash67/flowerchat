@@ -1,4 +1,4 @@
-# Gathers flowerchat and the parts of GStreamer it uses into one folder that
+# Gathers Nomad and the parts of GStreamer it uses into one folder that
 # runs on a machine with nothing else installed:
 #
 #   bin\                    the programs and the libraries they load
@@ -27,7 +27,7 @@ $ErrorActionPreference = 'Stop'
 # openh264, x265, libav and dav1d are for those without a graphics card
 # that encodes or decodes: H.264 and HEVC both ways, and AV1 to watch,
 # since GStreamer for Windows has nothing that encodes it on the processor
-# in a way a call can use. x265 is under the GPL, as flowerchat is.
+# in a way a call can use. x265 is under the GPL, as Nomad is.
 $plugins = @(
     'app', 'audioconvert', 'audiomixer', 'audioresample', 'audiotestsrc',
     'coreelements', 'd3d11', 'dav1d', 'debug', 'dtls', 'level', 'libav',
@@ -76,7 +76,7 @@ $lib = New-Item -ItemType Directory -Force "$Out\lib\gstreamer-1.0"
 $libexec = New-Item -ItemType Directory -Force "$Out\libexec\gstreamer-1.0"
 
 $placed = @()
-foreach ($program in 'flowerchat.exe', 'flowerchat-cli.exe') {
+foreach ($program in 'nomad-chat.exe', 'nomad-chat-cli.exe') {
     $placed += Copy-Item "$Programs\$program" $bin -PassThru
 }
 foreach ($plugin in $plugins) {
